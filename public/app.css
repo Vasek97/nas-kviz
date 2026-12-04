@@ -222,3 +222,5 @@ textarea{resize:vertical;min-height:84px}
 @media (max-width:600px){.photo{max-height:30vh}.result{padding:14px}.result .big{font-size:40px}}
 .grid2.pl{grid-template-columns:minmax(0,1fr) minmax(0,340px)}
 @media (max-width:900px){.grid2.pl{grid-template-columns:minmax(0,1fr)}}
+.badge.done{background:var(--ok);border-color:transparent;color:#fff}
+.readybox.ok{border-color:var(--ok)}

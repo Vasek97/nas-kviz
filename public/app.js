@@ -185,7 +185,7 @@ function bindSeg(root, name, cb) {
 }
 
 function renderCreate() {
-  const f = { mode: 'admin', time: 20, max: 3, bonus: true, shuffle: false };
+  const f = { mode: 'admin', time: 20, max: 5, bonus: true, shuffle: false };
   app.innerHTML = `
   <form class="card sheet" id="cf" style="margin:10px auto" autocomplete="off">
     <h2>Nová hra</h2>
@@ -193,9 +193,9 @@ function renderCreate() {
     <div class="field"><label>Kdo vymyslí otázky?</label>
       <div class="choices" data-seg="mode">
         <button type="button" class="choice" data-v="admin" aria-pressed="true"><b>Já jako administrátor</b><span>Otázky připravím sám/sama a hráči jen hádají.</span></button>
-        <button type="button" class="choice" data-v="shared" aria-pressed="false"><b>Společný kvíz</b><span>Každý hráč přidá své otázky, ty se promíchají a hrají všichni.</span></button>
+        <button type="button" class="choice" data-v="shared" aria-pressed="false"><b>Společný kvíz</b><span>Každý hráč po přihlášení vymyslí své otázky (třeba 5). Až budou mít všichni hotovo, spustíš test a otázky se promíchají.</span></button>
       </div></div>
-    <div class="field" id="maxField" hidden><label>Kolik otázek může přidat jeden hráč?</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], f.max)}</div>
+    <div class="field" id="maxField" hidden><label>Kolik otázek vymyslí každý hráč?</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], f.max)}</div>
     <div class="field"><label>Čas na odpověď</label>${seg('time', [10, 15, 20, 30, 45, 60, 90], f.time, v => v + ' s')}
       <p class="hint" style="margin-top:6px">Čas můžeš později změnit, i během hry.</p></div>
     <div class="field"><label class="switch"><input type="checkbox" id="bonus" checked> Bonus za rychlou odpověď (až +50 bodů)</label></div>
@@ -296,7 +296,7 @@ function podiumHtml(st) {
 function playersHtml(st, kick) {
   if (!st.players.length) return '<p class="empty">Zatím se nikdo nepřipojil. Ukaž ostatním kód nebo QR kód.</p>';
   return `<ul class="players">${st.players.map(p => `<li class="${p.online ? '' : 'off'}" title="${p.online ? 'připojen/a' : 'odpojen/a'}">
-    <span class="av">${AV[p.avatar]}</span>${esc(p.name)}${st.mode === 'shared' ? ` <span class="badge">${p.qCount}/${st.settings.maxPerPlayer}</span>` : ''}
+    <span class="av">${AV[p.avatar]}</span>${esc(p.name)}${st.mode === 'shared' ? ` <span class="badge ${p.qCount >= st.settings.maxPerPlayer ? 'done' : ''}">${p.qCount >= st.settings.maxPerPlayer ? '✓ ' : ''}${p.qCount}/${st.settings.maxPerPlayer}</span>` : ''}
     ${kick ? `<button class="x" data-kick="${esc(p.id)}" aria-label="Odebrat hráče ${esc(p.name)}">×</button>` : ''}</li>`).join('')}</ul>`;
 }
 function qItem(st, q, i, o) {
@@ -319,10 +319,17 @@ function renderAdmin(st) {
   if (st.phase === 'lobby') {
     const url = joinUrl(st.code);
     const host = S.base.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const need = st.settings.maxPerPlayer;
+    const ready = st.players.filter(p => p.qCount >= need).length;
+    const allReady = st.players.length > 0 && ready === st.players.length;
+    const shared = st.mode === 'shared';
+    const startLabel = shared && !allReady && st.questions.length ? 'Spustit i tak' : (shared ? 'Spustit test' : 'Spustit hru');
     app.innerHTML = `
     <div class="bar"><h2>${esc(st.name)}</h2><span class="badge">${modeLabel}</span><span class="spacer"></span>
       <button class="btn small" id="setBtn">Nastavení</button>
-      <button class="btn primary big" id="startBtn" ${st.questions.length ? '' : 'disabled'}>Spustit hru</button></div>
+      <button class="btn ${shared && !allReady ? '' : 'primary '}big" id="startBtn" ${st.questions.length ? '' : 'disabled'}>${startLabel}</button></div>
+    ${shared ? `<section class="card readybox ${allReady ? 'ok' : ''}" style="margin-bottom:20px"><h3>${allReady ? '✅ Všichni mají hotovo, můžeš spustit test!' : `Otázky má hotové ${ready} z ${st.players.length} ${st.players.length === 1 ? 'hráče' : 'hráčů'}`}</h3>
+      <p class="hint" style="margin-top:6px">Každý hráč vymýšlí ${need} ${otazek(need)}. ${allReady ? '' : 'Počkej, až budou mít všichni u jména ' + need + '/' + need + '.'}</p></section>` : ''}
     <div class="grid2">
       <section class="card codebox">
         <h3>Připojte se!</h3>
@@ -336,7 +343,7 @@ function renderAdmin(st) {
         <section class="card"><h3>Hráči (${st.players.length})</h3>${playersHtml(st, true)}</section>
         <section class="card">
           <div class="row"><h3>Otázky (${st.questions.length})</h3><span class="spacer"></span><button class="btn small blue" id="addQ">Přidat otázku</button></div>
-          ${st.mode === 'shared' ? `<p class="hint" style="margin-top:6px">Hráči teď na svých zařízeních vymýšlejí otázky (každý 1 až ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}). Po spuštění se promíchají a nikdo nedostane svou vlastní. Můžeš je upravit.</p>` : ''}
+          ${st.mode === 'shared' ? `<p class="hint" style="margin-top:6px">Hráči teď na svých zařízeních vymýšlejí otázky (každý ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}). Můžeš přidat i svoje. Po spuštění se promíchají a nikdo nedostane svou vlastní. Můžeš je upravit.</p>` : ''}
           ${st.questions.length ? `<ol class="qlist">${st.questions.map((q, i) => qItem(st, q, i, { author: st.mode === 'shared', move: st.mode === 'admin' && i > 0 })).join('')}</ol>`
             : `<p class="empty" style="margin-top:12px">${st.mode === 'shared' ? 'Zatím žádný hráč nepřidal otázku.' : 'Zatím tu nejsou žádné otázky. Přidej první!'}</p>`}
         </section>
@@ -409,18 +416,22 @@ function renderPlayer(st, me) {
   if (!me) { app.innerHTML = '<p class="loading">Připojuji…</p>'; return; }
   if (st.phase === 'lobby') {
     const mine = st.myQuestions || [];
+    const need = st.settings.maxPerPlayer, left = need - mine.length;
+    const waitMsg = st.mode !== 'shared' ? 'Čekáme, až administrátor spustí hru.'
+      : left > 0 ? `Vymysli ${need} ${otazek(need)}. Ještě ${left === 1 ? 'ti chybí 1 otázka' : `ti chybí ${left} ${otazek(left)}`}.`
+      : 'Hotovo! 🎉 Čekáme na ostatní a pak administrátor spustí test.';
     app.innerHTML = `
     <div class="grid2 pl">
       <div class="stack-gap">
         <section class="card">
           <div class="me"><span class="av">${AV[me.avatar]}</span><div><h2>${esc(me.name)}</h2><p class="hint">jsi ve hře „${esc(st.name)}“ · kód ${esc(st.code)}</p></div></div>
-          <div class="wait"><div class="bounce"><i></i><i></i><i></i></div><p>Čekáme, až administrátor spustí hru.</p></div>
+          <div class="wait"><div class="bounce"><i></i><i></i><i></i></div><p>${waitMsg}</p></div>
         </section>
       ${st.mode === 'shared' ? `<section class="card">
         <div class="row"><h3>Tvoje otázky (${mine.length}/${st.settings.maxPerPlayer})</h3><span class="spacer"></span>
         ${mine.length < st.settings.maxPerPlayer ? '<button class="btn blue small" id="addQ">Přidat otázku</button>' : ''}</div>
-        <p class="hint" style="margin-top:6px">Vymysli ${st.settings.maxPerPlayer === 1 ? '1 otázku' : `1 až ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}`}. Všechny se promíchají s otázkami ostatních. Na svoje otázky pak neodpovídáš, jen se díváš, jak to ostatní hádají.</p>
-        ${mine.length ? `<ol class="qlist">${mine.map((q, i) => qItem(st, q, i, {})).join('')}</ol>` : '<p class="empty" style="margin-top:12px">Zatím nemáš žádnou otázku. Přidej aspoň jednu!</p>'}
+        <p class="hint" style="margin-top:6px">Vymysli ${need === 1 ? '1 otázku' : `${need} ${otazek(need)}`}. Všechny se promíchají s otázkami ostatních. Na svoje otázky pak neodpovídáš, jen se díváš, jak to ostatní hádají.</p>
+        ${mine.length ? `<ol class="qlist">${mine.map((q, i) => qItem(st, q, i, {})).join('')}</ol>` : '<p class="empty" style="margin-top:12px">Zatím nemáš žádnou otázku. Klepni na „Přidat otázku“.</p>'}
       </section>` : `<section class="card"><h3>Jak se hraje?</h3><p style="margin-top:8px">Na obrazovce se objeví otázka a čtyři barevné odpovědi. Klepni na tu, kterou myslíš, že je správná. Čím rychleji, tím víc bodů!</p></section>`}
       </div>
       <div class="stack-gap">

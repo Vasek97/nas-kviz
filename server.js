@@ -392,7 +392,7 @@ const server = http.createServer(async (req, res) => {
       const g = games[code] = {
         code, adminToken: rid(18), createdAt: Date.now(), touched: Date.now(),
         name: str(b.name, 60) || 'Náš Kvíz', mode: b.mode === 'shared' ? 'shared' : 'admin',
-        settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 3), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
+        settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 5), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
         phase: 'lobby', players: {}, questions: [], order: [], idx: -1, answers: {}, deadline: null,
       };
       save();
