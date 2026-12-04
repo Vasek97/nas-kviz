@@ -107,7 +107,11 @@ function render() {
   if (v === 'game') {
     if (!S.st) { app.innerHTML = '<p class="loading">Připojuji se ke hře…</p>'; return; }
     const st = S.st;
-    if (st.role === 'admin') { topInfo.textContent = `Kód ${st.code} · administrátor`; renderAdmin(st); }
+    if (st.role === 'admin') {
+      const am = st.adminPid && st.players.find(p => p.id === st.adminPid);
+      topInfo.textContent = am ? `${AV[am.avatar]} ${am.name} · ${am.score} b. · administrátor` : `Kód ${st.code} · administrátor`;
+      renderAdmin(st);
+    }
     else {
       const me = st.players.find(p => p.id === st.me);
       topInfo.textContent = me ? `${AV[me.avatar]} ${me.name} · ${me.score} b.` : `Kód ${st.code}`;
@@ -195,6 +199,7 @@ function renderCreate() {
         <button type="button" class="choice" data-v="admin" aria-pressed="true"><b>Já jako administrátor</b><span>Otázky připravím sám/sama a hráči jen hádají.</span></button>
         <button type="button" class="choice" data-v="shared" aria-pressed="false"><b>Společný kvíz</b><span>Každý hráč po přihlášení vymyslí své otázky (třeba 5). Až budou mít všichni hotovo, spustíš test a otázky se promíchají.</span></button>
       </div></div>
+    <div class="field" id="anameField" hidden><label for="aname">Tvoje jméno ve hře</label><input id="aname" maxlength="24" placeholder="Hraješ taky! Jak ti říkat?"></div>
     <div class="field" id="maxField" hidden><label>Kolik otázek vymyslí každý hráč?</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], f.max)}</div>
     <div class="field"><label>Čas na odpověď</label>${seg('time', [10, 15, 20, 30, 45, 60, 90], f.time, v => v + ' s')}
       <p class="hint" style="margin-top:6px">Čas můžeš později změnit, i během hry.</p></div>
@@ -203,14 +208,14 @@ function renderCreate() {
     <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Vytvořit hru</button></div>
   </form>`;
   const root = $('#cf');
-  bindSeg(root, 'mode', v => { f.mode = v; $('#maxField').hidden = v !== 'shared'; $('#shufField').hidden = v === 'shared'; });
+  bindSeg(root, 'mode', v => { f.mode = v; $('#maxField').hidden = v !== 'shared'; $('#anameField').hidden = v !== 'shared'; $('#shufField').hidden = v === 'shared'; });
   bindSeg(root, 'max', v => f.max = +v);
   bindSeg(root, 'time', v => f.time = +v);
   $('#back').onclick = () => goHome();
   root.onsubmit = async e => {
     e.preventDefault();
     try {
-      const r = await api('/api/create', { name: $('#gname').value, mode: f.mode, time: f.time, maxPerPlayer: f.max, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
+      const r = await api('/api/create', { name: $('#gname').value, mode: f.mode, time: f.time, maxPerPlayer: f.max, adminName: $('#aname').value, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
       const sess = { code: r.code, role: 'admin', token: r.admin, name: $('#gname').value };
       putSession(sess); openGame(sess);
     } catch (err) { toast(err.message); }
@@ -297,8 +302,10 @@ function playersHtml(st, kick) {
   if (!st.players.length) return '<p class="empty">Zatím se nikdo nepřipojil. Ukaž ostatním kód nebo QR kód.</p>';
   return `<ul class="players">${st.players.map(p => `<li class="${p.online ? '' : 'off'}" title="${p.online ? 'připojen/a' : 'odpojen/a'}">
     <span class="av">${AV[p.avatar]}</span>${esc(p.name)}${st.mode === 'shared' ? ` <span class="badge ${p.qCount >= st.settings.maxPerPlayer ? 'done' : ''}">${p.qCount >= st.settings.maxPerPlayer ? '✓ ' : ''}${p.qCount}/${st.settings.maxPerPlayer}</span>` : ''}
-    ${kick ? `<button class="x" data-kick="${esc(p.id)}" aria-label="Odebrat hráče ${esc(p.name)}">×</button>` : ''}</li>`).join('')}</ul>`;
+    ${p.isAdmin ? ' <span class="badge">admin</span>' : ''}${kick && !p.isAdmin ? `<button class="x" data-kick="${esc(p.id)}" aria-label="Odebrat hráče ${esc(p.name)}">×</button>` : ''}</li>`).join('')}</ul>`;
 }
+function hiddenItem(i, cls) { return `<li class="${cls || ''}"><span class="qnum">${i + 1}</span><div><div class="qtext">❓ Otázka od hráče</div><div class="qmeta">uvidíš ji při vyhodnocení</div></div></li>`; }
+function orderList(st, clsFor) { return st.order.map((id, i) => { const x = st.questions.find(y => y.id === id); const cls = clsFor ? clsFor(i) : ''; return x ? qItem(st, x, i, { cls, author: st.mode === 'shared' }) : hiddenItem(i, cls); }).join(''); }
 function qItem(st, q, i, o) {
   const tp = TYPES[q.type] || TYPES.vlastni;
   return `<li class="${o.cls || ''}"><span class="qnum">${i + 1}</span>
@@ -323,11 +330,11 @@ function renderAdmin(st) {
     const ready = st.players.filter(p => p.qCount >= need).length;
     const allReady = st.players.length > 0 && ready === st.players.length;
     const shared = st.mode === 'shared';
-    const startLabel = shared && !allReady && st.questions.length ? 'Spustit i tak' : (shared ? 'Spustit test' : 'Spustit hru');
+    const startLabel = shared && !allReady && st.qTotal ? 'Spustit i tak' : (shared ? 'Spustit test' : 'Spustit hru');
     app.innerHTML = `
     <div class="bar"><h2>${esc(st.name)}</h2><span class="badge">${modeLabel}</span><span class="spacer"></span>
       <button class="btn small" id="setBtn">Nastavení</button>
-      <button class="btn ${shared && !allReady ? '' : 'primary '}big" id="startBtn" ${st.questions.length ? '' : 'disabled'}>${startLabel}</button></div>
+      <button class="btn ${shared && !allReady ? '' : 'primary '}big" id="startBtn" ${(st.qTotal ?? st.questions.length) ? '' : 'disabled'}>${startLabel}</button></div>
     ${shared ? `<section class="card readybox ${allReady ? 'ok' : ''}" style="margin-bottom:20px"><h3>${allReady ? '✅ Všichni mají hotovo, můžeš spustit test!' : `Otázky má hotové ${ready} z ${st.players.length} ${st.players.length === 1 ? 'hráče' : 'hráčů'}`}</h3>
       <p class="hint" style="margin-top:6px">Každý hráč vymýšlí ${need} ${otazek(need)}. ${allReady ? '' : 'Počkej, až budou mít všichni u jména ' + need + '/' + need + '.'}</p></section>` : ''}
     <div class="grid2">
@@ -342,10 +349,10 @@ function renderAdmin(st) {
       <div class="stack-gap">
         <section class="card"><h3>Hráči (${st.players.length})</h3>${playersHtml(st, true)}</section>
         <section class="card">
-          <div class="row"><h3>Otázky (${st.questions.length})</h3><span class="spacer"></span><button class="btn small blue" id="addQ">Přidat otázku</button></div>
-          ${st.mode === 'shared' ? `<p class="hint" style="margin-top:6px">Hráči teď na svých zařízeních vymýšlejí otázky (každý ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}). Můžeš přidat i svoje. Po spuštění se promíchají a nikdo nedostane svou vlastní. Můžeš je upravit.</p>` : ''}
+          <div class="row"><h3>${shared ? `Tvoje otázky (${st.questions.length}/${need})` : `Otázky (${st.questions.length})`}</h3><span class="spacer"></span><button class="btn small blue" id="addQ">Přidat otázku</button></div>
+          ${shared ? `<p class="hint" style="margin-top:6px">Ve hře je zatím ${st.qTotal} ${otazek(st.qTotal || 5)}. Hráči vymýšlejí otázky (každý ${need}) a ty taky. Otázky ostatních neuvidíš, ať můžeš hrát s nimi. Ukážou se až při vyhodnocení a pak je můžeš opravit. Na svoje otázky nikdo neodpovídá.</p>` : ''}
           ${st.questions.length ? `<ol class="qlist">${st.questions.map((q, i) => qItem(st, q, i, { author: st.mode === 'shared', move: st.mode === 'admin' && i > 0 })).join('')}</ol>`
-            : `<p class="empty" style="margin-top:12px">${st.mode === 'shared' ? 'Zatím žádný hráč nepřidal otázku.' : 'Zatím tu nejsou žádné otázky. Přidej první!'}</p>`}
+            : `<p class="empty" style="margin-top:12px">${shared ? 'Zatím nemáš žádnou vlastní otázku. Přidej je taky!' : 'Zatím tu nejsou žádné otázky. Přidej první!'}</p>`}
         </section>
       </div>
     </div>`;
@@ -364,7 +371,7 @@ function renderAdmin(st) {
       <button class="btn green wide" id="againBtn">Hrát znovu se stejnými otázkami</button>
       <button class="btn wide" id="homeBtn2">Hlavní stránka</button>
       <p class="hint">Po „Hrát znovu“ se hra vrátí do čekárny: hráči zůstanou připojení a můžeš upravit otázky.</p></section></div>
-    <section class="card" style="margin-top:20px"><h3>Otázky ve hře</h3><ol class="qlist">${st.order.map((id, i) => { const q = st.questions.find(x => x.id === id); return q ? qItem(st, q, i, { author: st.mode === 'shared' }) : ''; }).join('')}</ol>
+    <section class="card" style="margin-top:20px"><h3>Otázky ve hře</h3><ol class="qlist">${orderList(st)}</ol>
     <p class="hint" style="margin-top:8px">Když opravíš správnou odpověď, body se přepočítají.</p></section>`;
     $('#againBtn').onclick = () => act('restart');
     $('#homeBtn2').onclick = () => goHome();
@@ -373,9 +380,14 @@ function renderAdmin(st) {
   }
   // otázka nebo vyhodnocení
   const q = st.q, last = st.idx + 1 >= st.total, rev = st.phase === 'reveal';
+  const plays = !!st.adminPid, canEdit = st.questions.some(x => x.id === q.id);
+  const hint = t => `<p class="hint" style="margin:0 0 10px">${t}</p>`;
+  const myHead = !plays ? '' : st.mine ? hint('Tohle je tvoje otázka, ostatní hádají.')
+    : rev ? hint(st.myAnswer == null ? 'Tentokrát jsi neodpověděl/a.' : st.myPoints > 0 ? `Správně! +${st.myPoints} bodů` : 'Vedle!')
+    : hint(st.myAnswer != null ? 'Odpověď odeslána! Čekáme na ostatní…' : 'Hraješ taky: klepni na odpověď.');
   app.innerHTML = `
   <div class="bar"><span class="badge">Otázka ${st.idx + 1} / ${st.total}</span><span class="badge">Kód ${esc(st.code)}</span><span class="spacer"></span>
-    <button class="btn small" id="editCur">Upravit otázku</button>
+    ${canEdit ? '<button class="btn small" id="editCur">Upravit otázku</button>' : ''}
     ${rev ? '' : '<button class="btn small" id="plus10">+10 s</button>'}
     <button class="btn small" id="setBtn">Nastavení</button>
     <button class="btn small" id="endBtn">Ukončit hru</button></div>
@@ -383,27 +395,49 @@ function renderAdmin(st) {
     <section class="card stage">
       <div class="qhead"><div class="qbig">${esc(q.text)}</div>${rev ? '' : '<div class="timer" data-timer><span></span></div>'}</div>
       ${photoHtml(q)}
-      ${answersHtml(st, { showCounts: false })}
+      ${myHead}
+      ${answersHtml(st, plays ? { clickable: !st.mine && st.myAnswer == null, picked: st.myAnswer } : { showCounts: false })}
       <div class="status">
         <span>${rev ? (st.mode === 'shared' ? `Otázku vymyslel/a: ${q.authorId ? pAv(st, q.authorId) + ' ' + esc(pName(st, q.authorId)) : 'administrátor'}` : `Správně odpovědělo ${st.answeredBy ? Object.values(st.answeredBy).filter(c => c === q.correct).length : 0} z ${st.answered}`)
           : `Odpovědělo ${st.answered} z ${st.eligible}`}</span>
         <button class="btn ${rev ? 'green' : 'primary'} big" id="nextBtn">${rev ? (last ? 'Konec a výsledky' : 'Další otázka') : 'Ukázat odpověď'}</button>
       </div>
+      ${rev ? reviewHtml(st) : ''}
       ${rev ? '' : `<div class="dots" aria-label="Kdo už odpověděl">${st.players.filter(p => p.id !== q.authorId).map(p => `<span class="${st.answeredBy && p.id in st.answeredBy ? 'y' : ''}" title="${esc(p.name)}">${AV[p.avatar]}</span>`).join('')}</div>`}
     </section>
     <aside class="side">
       <section class="card"><h3>Pořadí</h3>${boardHtml(st, 10)}</section>
-      <section class="card"><h3>Otázky</h3><ol class="qlist">${st.order.map((id, i) => { const x = st.questions.find(y => y.id === id); return x ? qItem(st, x, i, { cls: i < st.idx ? 'done' : i === st.idx ? 'now' : '' }) : ''; }).join('')}</ol>
+      <section class="card"><h3>Otázky</h3><ol class="qlist">${orderList(st, i => i < st.idx ? 'done' : i === st.idx ? 'now' : '')}</ol>
         <button class="btn small wide" id="addQ" style="margin-top:10px">Přidat otázku na konec</button></section>
     </aside>
   </div>`;
-  $('#editCur').onclick = () => openEditor(st.questions.find(x => x.id === q.id));
+  if (canEdit) $('#editCur').onclick = () => openEditor(st.questions.find(x => x.id === q.id));
+  app.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => act('accept', { qid: q.id, pid: b.dataset.acc, on: b.dataset.on === '1' }));
+  app.querySelectorAll('.stage [data-choice]').forEach(b => b.onclick = () => {
+    if (remaining(st) <= 0) return;
+    app.querySelectorAll('[data-choice]').forEach(x => x.disabled = true);
+    b.classList.add('sel'); b.closest('.answers').classList.add('picked');
+    act('answer', { choice: +b.dataset.choice });
+  });
   if (!rev) $('#plus10').onclick = () => act('addTime', { sec: 10 });
   $('#setBtn').onclick = openSettings;
   $('#endBtn').onclick = async () => { if (await ask('Opravdu ukončit hru a ukázat výsledky?', 'Ukončit')) act('end'); };
   $('#nextBtn').onclick = () => act('next');
   $('#addQ').onclick = () => openEditor(null);
   bindAdminLists(st);
+}
+// vyhodnocení pro admina: kdo co odpověděl + ruční uznání
+function reviewHtml(st) {
+  const q = st.q, by = st.answeredBy || {}, acc = new Set(st.accepted || []);
+  const rows = Object.entries(by).map(([pid, c]) => {
+    const ok = c === q.correct, a = acc.has(pid);
+    return `<li><span class="av">${pAv(st, pid)}</span> <b>${esc(pName(st, pid))}</b>: ${esc(q.options[c] ?? '?')}
+      ${ok ? '<span class="badge done">✓ správně</span>' : a ? `<span class="badge done">✓ uznáno</span> <button class="btn small" data-acc="${esc(pid)}" data-on="0">Zrušit uznání</button>`
+        : `<button class="btn small green" data-acc="${esc(pid)}" data-on="1">Uznat jako správné</button>`}</li>`;
+  }).join('');
+  return `<div class="review" style="margin-top:14px"><h3>Kdo co odpověděl</h3>
+    ${rows ? `<ul class="revlist">${rows}</ul>` : '<p class="empty">Nikdo neodpověděl.</p>'}
+    <p class="hint" style="margin-top:6px">Je správná odpověď špatně? Klikni na „Upravit otázku“ a oprav ji, body se přepočítají. Když někdo odpověděl dobře, jen jinak, dej „Uznat jako správné“.</p></div>`;
 }
 function bindAdminLists(st) {
   app.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEditor(st.questions.find(q => q.id === b.dataset.edit)));

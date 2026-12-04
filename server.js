@@ -66,8 +66,10 @@ setInterval(() => {
 }, 3600 * 1000);
 
 // ---------- skóre ----------
-function pointsFor(g, q, a) {
-  if (!a || a.choice !== q.correct) return 0;
+function pointsFor(g, q, a, pid) {
+  if (!a) return 0;
+  const ok = a.choice === q.correct || !!(g.accepted && g.accepted[q.id] && g.accepted[q.id][pid]);
+  if (!ok) return 0;
   if (!g.settings.speedBonus) return 100;
   const t = (q.time || g.settings.time) * 1000;
   return 100 + Math.round(50 * Math.max(0, 1 - a.ms / t));
@@ -83,12 +85,19 @@ function scores(g) {
   for (const qid of scoredQids(g)) {
     const q = g.questions.find(x => x.id === qid);
     if (!q) continue;
-    for (const [pid, a] of Object.entries(g.answers[qid] || {})) if (pid in s) s[pid] += pointsFor(g, q, a);
+    for (const [pid, a] of Object.entries(g.answers[qid] || {})) if (pid in s) s[pid] += pointsFor(g, q, a, pid);
   }
   return s;
 }
 const currentQ = g => (g.idx >= 0 ? g.questions.find(q => q.id === g.order[g.idx]) : null);
 const eligible = (g, q) => Object.keys(g.players).filter(pid => pid !== q.authorId);
+// ve společné hře admin taky hraje: cizí otázky vidí až po jejich vyhodnocení
+function adminSees(g, q) {
+  if (g.mode !== 'shared' || !g.adminPid) return true;
+  if (q.authorId === g.adminPid || g.phase === 'end') return true;
+  const pos = g.order.indexOf(q.id);
+  return pos >= 0 && (pos < g.idx || (pos === g.idx && g.phase === 'reveal'));
+}
 function onlinePids(code) { const s = new Set(); for (const c of streams[code] || []) if (c.pid) s.add(c.pid); return s; }
 
 // ---------- stav pro klienty ----------
@@ -99,7 +108,7 @@ function view(g, role, pid) {
   const sc = scores(g);
   const online = onlinePids(g.code);
   const players = Object.values(g.players).sort((a, b) => a.joinedAt - b.joinedAt).map(p => ({
-    id: p.id, name: p.name, avatar: p.avatar, score: sc[p.id] || 0, online: online.has(p.id),
+    id: p.id, name: p.name, avatar: p.avatar, score: sc[p.id] || 0, online: online.has(p.id), isAdmin: !!p.isAdmin,
     qCount: g.questions.filter(q => q.authorId === p.id).length,
   }));
   const out = {
@@ -111,23 +120,29 @@ function view(g, role, pid) {
   if (q && g.phase !== 'lobby') {
     const ans = g.answers[q.id] || {};
     const elig = eligible(g, q);
-    out.q = pubQuestion(q, reveal || role === 'admin');
+    const adminPlays = role === 'admin' && g.mode === 'shared' && g.adminPid;
+    out.q = pubQuestion(q, reveal || (role === 'admin' && !adminPlays) || (adminPlays && q.authorId === pid));
     out.deadline = g.deadline;
     out.answered = elig.filter(p => ans[p]).length;
     out.eligible = elig.length;
-    if (reveal || role === 'admin') {
+    if (reveal || (role === 'admin' && !adminPlays)) {
       out.dist = q.options.map((_, i) => Object.values(ans).filter(a => a.choice === i).length);
       out.answeredBy = Object.fromEntries(Object.entries(ans).map(([k, a]) => [k, a.choice]));
+      out.accepted = Object.keys((g.accepted || {})[q.id] || {});
+    } else if (adminPlays) {
+      out.answeredBy = Object.fromEntries(Object.keys(ans).map(k => [k, null])); // jen kdo, ne co
     }
-    if (role === 'player') {
+    if (role === 'player' || adminPlays) {
       out.mine = q.authorId === pid;
       out.myAnswer = ans[pid] ? ans[pid].choice : null;
-      if (reveal) out.myPoints = pointsFor(g, q, ans[pid]);
+      if (reveal) out.myPoints = pointsFor(g, q, ans[pid], pid);
     }
   }
   if (role === 'admin') {
-    out.questions = g.questions.map(x => pubQuestion(x, true));
+    out.questions = g.questions.filter(x => adminSees(g, x)).map(x => pubQuestion(x, true));
+    out.qTotal = g.questions.length;
     out.order = g.order;
+    out.adminPid = g.adminPid || null;
   } else if (g.mode === 'shared') {
     out.myQuestions = g.questions.filter(x => x.authorId === pid).map(x => pubQuestion(x, true));
   }
@@ -202,7 +217,8 @@ function act(g, who, body) {
         if (!existing && g.questions.filter(x => x.authorId === pid).length >= g.settings.maxPerPlayer)
           throw new Error(`Můžeš přidat nejvýš ${g.settings.maxPerPlayer} ${g.settings.maxPerPlayer === 1 ? 'otázku' : g.settings.maxPerPlayer < 5 ? 'otázky' : 'otázek'}.`);
       }
-      const clean = cleanQuestion(body.q || {}, g, existing ? existing.authorId : (isAdmin ? null : pid));
+      if (isAdmin && existing && !adminSees(g, existing)) throw new Error('Tuhle otázku uvidíš až po vyhodnocení.');
+      const clean = cleanQuestion(body.q || {}, g, existing ? existing.authorId : (pid || null));
       if (existing) {
         if (existing.photo && existing.photo !== clean.photo) fs.unlink(path.join(PHOTOS, existing.photo + '.jpg'), () => {});
         Object.assign(existing, clean);
@@ -219,6 +235,7 @@ function act(g, who, body) {
       const q = g.questions.find(x => x.id === body.qid);
       if (!q) break;
       if (!isAdmin && (q.authorId !== pid || g.phase !== 'lobby')) throw new Error('Tuhle otázku smazat nemůžeš.');
+      if (isAdmin && !adminSees(g, q)) throw new Error('Tuhle otázku smazat nemůžeš.');
       const pos = g.order.indexOf(q.id);
       if (pos >= 0 && g.phase !== 'lobby') {
         if (pos <= g.idx) throw new Error('Už položenou otázku smazat nejde, můžeš ji jen upravit.');
@@ -253,7 +270,7 @@ function act(g, who, body) {
       if (!g.questions.length) throw new Error('Zatím tu není žádná otázka.');
       const ids = g.questions.map(q => q.id);
       g.order = g.mode === 'shared' || g.settings.shuffle ? spreadAuthors(g, shuffle(ids)) : ids;
-      g.answers = {};
+      g.answers = {}; g.accepted = {};
       goQuestion(g, 0);
       break;
     }
@@ -275,17 +292,26 @@ function act(g, who, body) {
     case 'restart': {
       needAdmin();
       clearTimeout(timers[g.code]);
-      g.phase = 'lobby'; g.idx = -1; g.order = []; g.answers = {}; g.deadline = null;
+      g.phase = 'lobby'; g.idx = -1; g.order = []; g.answers = {}; g.accepted = {}; g.deadline = null;
       break;
     }
     case 'kick': {
       needAdmin();
+      if (body.pid === g.adminPid) throw new Error('Sebe odebrat nemůžeš.');
       delete g.players[body.pid];
       for (const c of streams[g.code] || []) if (c.pid === body.pid) { try { c.res.write('event: kicked\ndata: {}\n\n'); c.res.end(); } catch {} }
       break;
     }
+    case 'accept': {
+      needAdmin();
+      const q = g.questions.find(x => x.id === body.qid);
+      if (!q || !adminSees(g, q) || g.phase === 'lobby') throw new Error('Tuhle odpověď teď uznat nejde.');
+      const acc = (g.accepted ||= {})[q.id] ||= {};
+      if (body.on) acc[str(body.pid, 20)] = true; else delete acc[str(body.pid, 20)];
+      break;
+    }
     case 'answer': {
-      if (isAdmin) throw new Error('Administrátor neodpovídá.');
+      if (isAdmin && !pid) throw new Error('Administrátor neodpovídá.');
       const q = currentQ(g);
       if (!q || g.phase !== 'question') throw new Error('Teď se neodpovídá.');
       if (q.authorId === pid) throw new Error('Na svou vlastní otázku neodpovídáš.');
@@ -298,7 +324,7 @@ function act(g, who, body) {
       break;
     }
     case 'profile': {
-      if (isAdmin) break;
+      if (isAdmin && !pid) break;
       const p = g.players[pid];
       p.name = str(body.name, 24) || p.name;
       p.avatar = clampInt(body.avatar, 0, AVATARS - 1, p.avatar);
@@ -352,7 +378,7 @@ function readBody(req, limit) {
   });
 }
 function auth(g, body) {
-  if (body.admin && body.admin === g.adminToken) return { role: 'admin' };
+  if (body.admin && body.admin === g.adminToken) return { role: 'admin', pid: g.adminPid || undefined };
   if (body.pid && g.players[body.pid]) return { role: 'player', pid: body.pid };
   return null;
 }
@@ -395,6 +421,11 @@ const server = http.createServer(async (req, res) => {
         settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 5), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
         phase: 'lobby', players: {}, questions: [], order: [], idx: -1, answers: {}, deadline: null,
       };
+      if (g.mode === 'shared') {
+        const apid = rid(12);
+        g.adminPid = apid;
+        g.players[apid] = { id: apid, name: str(b.adminName, 24) || 'Admin', avatar: clampInt(b.adminAvatar, 0, AVATARS - 1, Math.floor(Math.random() * AVATARS)), joinedAt: Date.now(), isAdmin: true };
+      }
       save();
       return json(res, 200, { code, admin: g.adminToken });
     }

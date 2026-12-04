@@ -224,3 +224,5 @@ textarea{resize:vertical;min-height:84px}
 @media (max-width:900px){.grid2.pl{grid-template-columns:minmax(0,1fr)}}
 .badge.done{background:var(--ok);border-color:transparent;color:#fff}
 .readybox.ok{border-color:var(--ok)}
+.revlist{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:8px}
+.revlist li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
