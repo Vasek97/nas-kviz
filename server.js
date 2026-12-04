@@ -1,0 +1,464 @@
+// Náš Kvíz – herní server bez závislostí (stačí Node.js 18+)
+// Spuštění: node server.js   (port lze změnit proměnnou PORT)
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC = path.join(__dirname, 'public');
+const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
+const PHOTOS = path.join(DATA, 'photos');
+const GAMES_FILE = path.join(DATA, 'games.json');
+const GAME_TTL = 48 * 3600 * 1000;
+
+fs.mkdirSync(PHOTOS, { recursive: true });
+
+const TYPES = ['oblibene', 'pravda', 'radsi', 'kdo', 'hadej', 'vlastni'];
+const AVATARS = 24;
+
+/** @type {Record<string, any>} */
+let games = {};
+const streams = {}; // code -> Set of {res, role, pid}
+const timers = {};
+
+// ---------- pomocné ----------
+const rid = (n = 12) => crypto.randomBytes(n).toString('base64url').slice(0, n);
+const clampInt = (v, lo, hi, def) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def; };
+const str = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+function newCode() {
+  for (let i = 0; i < 1000; i++) {
+    const c = String(1000 + Math.floor(Math.random() * 9000));
+    if (!games[c]) return c;
+  }
+  return String(10000 + Math.floor(Math.random() * 90000));
+}
+
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { fs.writeFileSync(GAMES_FILE + '.tmp', JSON.stringify(games)); fs.renameSync(GAMES_FILE + '.tmp', GAMES_FILE); }
+    catch (e) { console.error('Nelze uložit hry:', e.message); }
+  }, 800);
+}
+function load() {
+  try { games = JSON.parse(fs.readFileSync(GAMES_FILE, 'utf8')) || {}; } catch { games = {}; }
+  const now = Date.now();
+  for (const [c, g] of Object.entries(games)) {
+    if (now - (g.touched || g.createdAt) > GAME_TTL) { removeGame(c); continue; }
+    if (g.phase === 'question') armTimer(g);
+  }
+}
+function removeGame(code) {
+  const g = games[code];
+  if (g) for (const q of g.questions) if (q.photo) fs.unlink(path.join(PHOTOS, q.photo + '.jpg'), () => {});
+  delete games[code];
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [c, g] of Object.entries(games)) if (now - (g.touched || g.createdAt) > GAME_TTL && !(streams[c]?.size)) removeGame(c);
+  save();
+}, 3600 * 1000);
+
+// ---------- skóre ----------
+function pointsFor(g, q, a) {
+  if (!a || a.choice !== q.correct) return 0;
+  if (!g.settings.speedBonus) return 100;
+  const t = (q.time || g.settings.time) * 1000;
+  return 100 + Math.round(50 * Math.max(0, 1 - a.ms / t));
+}
+function scoredQids(g) {
+  if (g.idx < 0) return [];
+  const done = g.phase === 'question' ? g.idx : g.idx + 1;
+  return g.order.slice(0, done);
+}
+function scores(g) {
+  const s = {};
+  for (const pid of Object.keys(g.players)) s[pid] = 0;
+  for (const qid of scoredQids(g)) {
+    const q = g.questions.find(x => x.id === qid);
+    if (!q) continue;
+    for (const [pid, a] of Object.entries(g.answers[qid] || {})) if (pid in s) s[pid] += pointsFor(g, q, a);
+  }
+  return s;
+}
+const currentQ = g => (g.idx >= 0 ? g.questions.find(q => q.id === g.order[g.idx]) : null);
+const eligible = (g, q) => Object.keys(g.players).filter(pid => pid !== q.authorId);
+function onlinePids(code) { const s = new Set(); for (const c of streams[code] || []) if (c.pid) s.add(c.pid); return s; }
+
+// ---------- stav pro klienty ----------
+function pubQuestion(q, withCorrect) {
+  return { id: q.id, type: q.type, text: q.text, options: q.options, photo: q.photo || null, authorId: q.authorId || null, time: q.time || null, correct: withCorrect ? q.correct : undefined };
+}
+function view(g, role, pid) {
+  const sc = scores(g);
+  const online = onlinePids(g.code);
+  const players = Object.values(g.players).sort((a, b) => a.joinedAt - b.joinedAt).map(p => ({
+    id: p.id, name: p.name, avatar: p.avatar, score: sc[p.id] || 0, online: online.has(p.id),
+    qCount: g.questions.filter(q => q.authorId === p.id).length,
+  }));
+  const out = {
+    serverNow: Date.now(), code: g.code, name: g.name, mode: g.mode, settings: g.settings, phase: g.phase,
+    idx: g.idx, total: g.order.length, players, role, me: pid || null,
+  };
+  const q = currentQ(g);
+  const reveal = g.phase === 'reveal' || g.phase === 'end';
+  if (q && g.phase !== 'lobby') {
+    const ans = g.answers[q.id] || {};
+    const elig = eligible(g, q);
+    out.q = pubQuestion(q, reveal || role === 'admin');
+    out.deadline = g.deadline;
+    out.answered = elig.filter(p => ans[p]).length;
+    out.eligible = elig.length;
+    if (reveal || role === 'admin') {
+      out.dist = q.options.map((_, i) => Object.values(ans).filter(a => a.choice === i).length);
+      out.answeredBy = Object.fromEntries(Object.entries(ans).map(([k, a]) => [k, a.choice]));
+    }
+    if (role === 'player') {
+      out.mine = q.authorId === pid;
+      out.myAnswer = ans[pid] ? ans[pid].choice : null;
+      if (reveal) out.myPoints = pointsFor(g, q, ans[pid]);
+    }
+  }
+  if (role === 'admin') {
+    out.questions = g.questions.map(x => pubQuestion(x, true));
+    out.order = g.order;
+  } else if (g.mode === 'shared') {
+    out.myQuestions = g.questions.filter(x => x.authorId === pid).map(x => pubQuestion(x, true));
+  }
+  return out;
+}
+
+function broadcast(g) {
+  g.touched = Date.now();
+  for (const c of streams[g.code] || []) sendTo(c, g);
+  save();
+}
+function sendTo(c, g) {
+  try { c.res.write('data: ' + JSON.stringify(view(g, c.role, c.pid)) + '\n\n'); } catch {}
+}
+
+// ---------- průběh hry ----------
+function armTimer(g) {
+  clearTimeout(timers[g.code]);
+  if (g.phase !== 'question' || !g.deadline) return;
+  timers[g.code] = setTimeout(() => {
+    const cur = games[g.code];
+    if (cur && cur.phase === 'question' && Date.now() >= cur.deadline - 50) { cur.phase = 'reveal'; broadcast(cur); }
+    else if (cur) armTimer(cur);
+  }, Math.max(0, g.deadline - Date.now()) + 100);
+}
+function goQuestion(g, idx) {
+  g.idx = idx;
+  const q = currentQ(g);
+  g.phase = 'question';
+  g.answers[q.id] = {};
+  g.qStart = Date.now();
+  g.deadline = g.qStart + (q.time || g.settings.time) * 1000 + 1500; // 1,5 s na přečtení
+  armTimer(g);
+}
+function maybeAutoReveal(g) {
+  const q = currentQ(g);
+  if (!q || g.phase !== 'question') return;
+  const online = onlinePids(g.code);
+  const ans = g.answers[q.id] || {};
+  const waiting = eligible(g, q).filter(p => online.has(p) && !ans[p]);
+  const anyAnswered = Object.keys(ans).length > 0;
+  if (waiting.length === 0 && anyAnswered) { g.phase = 'reveal'; clearTimeout(timers[g.code]); }
+}
+
+function cleanQuestion(input, g, authorId) {
+  const type = TYPES.includes(input.type) ? input.type : 'vlastni';
+  const text = str(input.text, 220);
+  if (!text) throw new Error('Napiš otázku.');
+  let options = (Array.isArray(input.options) ? input.options : []).map(o => str(o, 90)).filter(Boolean).slice(0, 4);
+  if (type === 'pravda') options = ['Pravda', 'Lež'];
+  if (options.length < 2) throw new Error('Otázka potřebuje aspoň 2 odpovědi.');
+  const correct = clampInt(input.correct, 0, options.length - 1, 0);
+  let photo = null;
+  if (typeof input.photo === 'string' && /^[A-Za-z0-9_-]{6,40}$/.test(input.photo) && fs.existsSync(path.join(PHOTOS, input.photo + '.jpg'))) photo = input.photo;
+  const time = input.time ? clampInt(input.time, 5, 300, null) : null;
+  return { type, text, options, correct, photo, authorId, time };
+}
+
+function act(g, who, body) {
+  const isAdmin = who.role === 'admin';
+  const pid = who.pid;
+  const a = body.act;
+  const needAdmin = () => { if (!isAdmin) throw new Error('Tohle může jen administrátor.'); };
+
+  switch (a) {
+    case 'saveQuestion': {
+      const existing = body.q && body.q.id ? g.questions.find(x => x.id === body.q.id) : null;
+      if (!isAdmin) {
+        if (g.mode !== 'shared') throw new Error('V této hře otázky zadává administrátor.');
+        if (g.phase !== 'lobby') throw new Error('Hra už běží, otázky teď měnit nejdou.');
+        if (existing && existing.authorId !== pid) throw new Error('Tohle není tvoje otázka.');
+        if (!existing && g.questions.filter(x => x.authorId === pid).length >= g.settings.maxPerPlayer)
+          throw new Error(`Můžeš přidat nejvýš ${g.settings.maxPerPlayer} ${g.settings.maxPerPlayer === 1 ? 'otázku' : g.settings.maxPerPlayer < 5 ? 'otázky' : 'otázek'}.`);
+      }
+      const clean = cleanQuestion(body.q || {}, g, existing ? existing.authorId : (isAdmin ? null : pid));
+      if (existing) {
+        if (existing.photo && existing.photo !== clean.photo) fs.unlink(path.join(PHOTOS, existing.photo + '.jpg'), () => {});
+        Object.assign(existing, clean);
+        // odpovědi mimo nový rozsah zahodit
+        for (const ans of [g.answers[existing.id] || {}]) for (const [k, v] of Object.entries(ans)) if (v.choice >= existing.options.length) delete ans[k];
+      } else {
+        const q = { id: rid(8), ...clean };
+        g.questions.push(q);
+        if (g.phase !== 'lobby') g.order.push(q.id); // admin přidal otázku za běhu -> na konec
+      }
+      break;
+    }
+    case 'deleteQuestion': {
+      const q = g.questions.find(x => x.id === body.qid);
+      if (!q) break;
+      if (!isAdmin && (q.authorId !== pid || g.phase !== 'lobby')) throw new Error('Tuhle otázku smazat nemůžeš.');
+      const pos = g.order.indexOf(q.id);
+      if (pos >= 0 && g.phase !== 'lobby') {
+        if (pos <= g.idx) throw new Error('Už položenou otázku smazat nejde, můžeš ji jen upravit.');
+        g.order.splice(pos, 1);
+      }
+      if (q.photo) fs.unlink(path.join(PHOTOS, q.photo + '.jpg'), () => {});
+      g.questions = g.questions.filter(x => x !== q);
+      delete g.answers[q.id];
+      break;
+    }
+    case 'moveQuestion': {
+      needAdmin();
+      if (g.phase !== 'lobby') throw new Error('Pořadí jde měnit jen před startem.');
+      const i = g.questions.findIndex(x => x.id === body.qid), j = i + (body.dir > 0 ? 1 : -1);
+      if (i < 0 || j < 0 || j >= g.questions.length) break;
+      [g.questions[i], g.questions[j]] = [g.questions[j], g.questions[i]];
+      break;
+    }
+    case 'settings': {
+      needAdmin();
+      const s = body.settings || {};
+      if ('name' in body) g.name = str(body.name, 60) || g.name;
+      if ('time' in s) g.settings.time = clampInt(s.time, 5, 300, g.settings.time);
+      if ('maxPerPlayer' in s) g.settings.maxPerPlayer = clampInt(s.maxPerPlayer, 1, 10, g.settings.maxPerPlayer);
+      if ('speedBonus' in s) g.settings.speedBonus = !!s.speedBonus;
+      if ('shuffle' in s) g.settings.shuffle = !!s.shuffle;
+      if ('autoNext' in s) g.settings.autoNext = !!s.autoNext;
+      break;
+    }
+    case 'start': {
+      needAdmin();
+      if (!g.questions.length) throw new Error('Zatím tu není žádná otázka.');
+      const ids = g.questions.map(q => q.id);
+      g.order = g.mode === 'shared' || g.settings.shuffle ? spreadAuthors(g, shuffle(ids)) : ids;
+      g.answers = {};
+      goQuestion(g, 0);
+      break;
+    }
+    case 'reveal': needAdmin(); if (g.phase === 'question') { g.phase = 'reveal'; clearTimeout(timers[g.code]); } break;
+    case 'addTime': {
+      needAdmin();
+      if (g.phase === 'question') { g.deadline += clampInt(body.sec, 1, 120, 10) * 1000; armTimer(g); }
+      break;
+    }
+    case 'next': {
+      needAdmin();
+      if (g.phase === 'question') { g.phase = 'reveal'; clearTimeout(timers[g.code]); break; }
+      if (g.phase !== 'reveal') break;
+      if (g.idx + 1 >= g.order.length) { g.phase = 'end'; break; }
+      goQuestion(g, g.idx + 1);
+      break;
+    }
+    case 'end': needAdmin(); clearTimeout(timers[g.code]); if (g.phase !== 'lobby') g.phase = 'end'; break;
+    case 'restart': {
+      needAdmin();
+      clearTimeout(timers[g.code]);
+      g.phase = 'lobby'; g.idx = -1; g.order = []; g.answers = {}; g.deadline = null;
+      break;
+    }
+    case 'kick': {
+      needAdmin();
+      delete g.players[body.pid];
+      for (const c of streams[g.code] || []) if (c.pid === body.pid) { try { c.res.write('event: kicked\ndata: {}\n\n'); c.res.end(); } catch {} }
+      break;
+    }
+    case 'answer': {
+      if (isAdmin) throw new Error('Administrátor neodpovídá.');
+      const q = currentQ(g);
+      if (!q || g.phase !== 'question') throw new Error('Teď se neodpovídá.');
+      if (q.authorId === pid) throw new Error('Na svou vlastní otázku neodpovídáš.');
+      const ans = g.answers[q.id] || (g.answers[q.id] = {});
+      if (ans[pid]) break;
+      const choice = clampInt(body.choice, 0, q.options.length - 1, -1);
+      if (choice < 0) throw new Error('Neplatná odpověď.');
+      ans[pid] = { choice, ms: Math.max(0, Date.now() - g.qStart - 1500) };
+      maybeAutoReveal(g);
+      break;
+    }
+    case 'profile': {
+      if (isAdmin) break;
+      const p = g.players[pid];
+      p.name = str(body.name, 24) || p.name;
+      p.avatar = clampInt(body.avatar, 0, AVATARS - 1, p.avatar);
+      break;
+    }
+    case 'leave': {
+      if (isAdmin) break;
+      if (g.phase === 'lobby') {
+        g.questions.filter(q => q.authorId === pid && q.photo).forEach(q => fs.unlink(path.join(PHOTOS, q.photo + '.jpg'), () => {}));
+        g.questions = g.questions.filter(q => q.authorId !== pid);
+      }
+      delete g.players[pid];
+      break;
+    }
+    default: throw new Error('Neznámá akce.');
+  }
+}
+
+// promíchané otázky – snaží se, aby stejný autor nešel dvakrát po sobě
+function spreadAuthors(g, ids) {
+  const author = id => (g.questions.find(q => q.id === id) || {}).authorId || null;
+  const pool = ids.slice(), out = [];
+  let prev;
+  while (pool.length) {
+    const left = {};
+    for (const id of pool) { const a = author(id) || '_' + id; left[a] = (left[a] || 0) + 1; }
+    let cand = pool.filter(id => !author(id) || author(id) !== prev);
+    if (!cand.length) cand = pool;
+    const best = Math.max(...cand.map(id => left[author(id) || '_' + id]));
+    const pick = cand.find(id => left[author(id) || '_' + id] === best);
+    pool.splice(pool.indexOf(pick), 1);
+    out.push(pick); prev = author(pick);
+  }
+  return out;
+}
+
+// ---------- HTTP ----------
+function lanUrls() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const n of list || [])
+    if (n.family === 'IPv4' && !n.internal) out.push(`http://${n.address}:${PORT}`);
+  return out;
+}
+function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('Soubor je moc velký.')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch { reject(new Error('Špatná data.')); } });
+    req.on('error', reject);
+  });
+}
+function auth(g, body) {
+  if (body.admin && body.admin === g.adminToken) return { role: 'admin' };
+  if (body.pid && g.players[body.pid]) return { role: 'player', pid: body.pid };
+  return null;
+}
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  try {
+    if (p === '/api/stream' && req.method === 'GET') {
+      const g = games[url.searchParams.get('code')];
+      if (!g) return json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
+      const who = auth(g, { admin: url.searchParams.get('admin'), pid: url.searchParams.get('pid') });
+      if (!who) return json(res, 403, { error: 'Do této hry nejsi přihlášen/a.' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write('retry: 2000\n\n');
+      const c = { res, role: who.role, pid: who.pid };
+      (streams[g.code] ||= new Set()).add(c);
+      const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 20000);
+      broadcast(g);
+      req.on('close', () => {
+        clearInterval(ping);
+        streams[g.code]?.delete(c);
+        const cur = games[g.code];
+        if (cur) { maybeAutoReveal(cur); broadcast(cur); }
+      });
+      return;
+    }
+    if (p === '/api/info') return json(res, 200, { lan: lanUrls(), port: PORT });
+    if (p === '/api/check') {
+      const g = games[url.searchParams.get('code')];
+      return g ? json(res, 200, { ok: true, name: g.name, phase: g.phase }) : json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
+    }
+    if (p === '/api/create' && req.method === 'POST') {
+      const b = await readBody(req, 10000);
+      const code = newCode();
+      const g = games[code] = {
+        code, adminToken: rid(18), createdAt: Date.now(), touched: Date.now(),
+        name: str(b.name, 60) || 'Náš Kvíz', mode: b.mode === 'shared' ? 'shared' : 'admin',
+        settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 3), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
+        phase: 'lobby', players: {}, questions: [], order: [], idx: -1, answers: {}, deadline: null,
+      };
+      save();
+      return json(res, 200, { code, admin: g.adminToken });
+    }
+    if (p === '/api/join' && req.method === 'POST') {
+      const b = await readBody(req, 10000);
+      const g = games[str(b.code, 8)];
+      if (!g) return json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
+      if (b.pid && g.players[b.pid]) return json(res, 200, { pid: b.pid });
+      const name = str(b.name, 24);
+      if (!name) return json(res, 400, { error: 'Napiš své jméno.' });
+      if (Object.keys(g.players).length >= 60) return json(res, 400, { error: 'Hra je plná.' });
+      const pid = rid(12);
+      g.players[pid] = { id: pid, name, avatar: clampInt(b.avatar, 0, AVATARS - 1, 0), joinedAt: Date.now() };
+      broadcast(g);
+      return json(res, 200, { pid });
+    }
+    if (p === '/api/photo' && req.method === 'POST') {
+      const b = await readBody(req, 3 * 1024 * 1024);
+      const g = games[b.code];
+      if (!g || !auth(g, b)) return json(res, 403, { error: 'Nejsi ve hře.' });
+      const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(b.data || '');
+      if (!m) return json(res, 400, { error: 'Obrázek se nepodařilo nahrát.' });
+      const buf = Buffer.from(m[1], 'base64');
+      if (buf[0] !== 0xff || buf[1] !== 0xd8) return json(res, 400, { error: 'Obrázek se nepodařilo nahrát.' });
+      const id = rid(16);
+      fs.writeFileSync(path.join(PHOTOS, id + '.jpg'), buf);
+      return json(res, 200, { id });
+    }
+    if (p.startsWith('/photo/')) {
+      const id = p.slice(7);
+      if (!/^[A-Za-z0-9_-]{6,40}$/.test(id)) return json(res, 404, {});
+      const f = path.join(PHOTOS, id + '.jpg');
+      if (!fs.existsSync(f)) return json(res, 404, {});
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+      return fs.createReadStream(f).pipe(res);
+    }
+    if (p === '/api/act' && req.method === 'POST') {
+      const b = await readBody(req, 50000);
+      const g = games[b.code];
+      if (!g) return json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
+      const who = auth(g, b);
+      if (!who) return json(res, 403, { error: 'Do této hry nejsi přihlášen/a.' });
+      act(g, who, b);
+      broadcast(g);
+      return json(res, 200, { ok: true });
+    }
+    // statické soubory
+    let file = p === '/' ? '/index.html' : p;
+    const full = path.normalize(path.join(PUBLIC, file));
+    if (!full.startsWith(PUBLIC) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      if (!p.startsWith('/api/')) { res.writeHead(200, { 'Content-Type': MIME['.html'] }); return fs.createReadStream(path.join(PUBLIC, 'index.html')).pipe(res); }
+      return json(res, 404, { error: 'Nenalezeno.' });
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    fs.createReadStream(full).pipe(res);
+  } catch (e) {
+    json(res, 400, { error: e.message || 'Něco se pokazilo.' });
+  }
+});
+
+load();
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('\n  🎉 Náš Kvíz běží!\n');
+  console.log(`  Na tomto počítači:  http://localhost:${PORT}`);
+  for (const u of lanUrls()) console.log(`  Ve stejné Wi-Fi:    ${u}`);
+  console.log('\n  Ukončíš to klávesami Ctrl+C.\n');
+});

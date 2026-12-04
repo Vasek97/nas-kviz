@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: nas-kviz
+    runtime: node
+    plan: free
+    buildCommand: echo "bez zavislosti"
+    startCommand: node server.js

@@ -1,0 +1,634 @@
+{
+'use strict';
+const $ = s => document.querySelector(s);
+const app = $('#app'), modal = $('#modal'), topInfo = $('#topInfo');
+const AV = ['🐶','🐱','🦊','🐻','🐼','🐨','🐯','🦁','🐮','🐷','🐸','🐵','🐔','🐧','🦉','🦄','🐙','🦋','🐢','🐬','🦖','🐝','🐞','🦔'];
+const SH = [
+  '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.3 5.8 21l1.6-7L2 9.2l7.1-.6z"/></svg>',
+  '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 21s-8-5.2-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.8-8 11-8 11z"/></svg>',
+  '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#fff"/></svg>',
+  '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="#fff"/></svg>',
+];
+const LETTER = ['A', 'B', 'C', 'D'];
+const TYPES = {
+  oblibene: { name: 'Moje nej…', desc: 'Hádejte moje oblíbené jídlo, barvu nebo zvíře.', n: 4,
+    ex: ['Jaké je moje oblíbené jídlo?', 'Jaká je moje oblíbená barva?', 'Jaké je moje oblíbené zvíře?', 'Jaký je můj oblíbený předmět ve škole?', 'Jaká je moje oblíbená pohádka?', 'Jaký sport mě baví nejvíc?'],
+    ph: ['Pizza', 'Palačinky', 'Svíčková', 'Špagety'] },
+  pravda: { name: 'Pravda, nebo lež?', desc: 'Napiš něco o sobě. Ostatní hádají, jestli to je pravda.', fixed: ['Pravda', 'Lež'],
+    ex: ['Už jsem někdy jel/a na koni.', 'Umím stát na hlavě.', 'Bojím se pavouků.', 'Byl/a jsem u moře.', 'Mám doma zvíře.', 'Umím pískat na prsty.'] },
+  radsi: { name: 'Co bych radši?', desc: 'Dvě možnosti. Uhodnou ostatní, co si vybereš ty?', n: 2,
+    ex: ['Co bych si radši vybral/a?', 'Radši bych uměl/a létat, nebo být neviditelný/á?', 'Radši léto, nebo zima?', 'Radši pes, nebo kočka?', 'Radši hory, nebo moře?'],
+    ph: ['Létat', 'Být neviditelný/á'] },
+  kdo: { name: 'Kdo z nás…?', desc: 'Odpověďmi jsou jména hráčů. Kdo to je?', n: 4, names: true,
+    ex: ['Kdo z nás nejdéle spí?', 'Kdo z nás nejvíc mluví?', 'Kdo z nás umí nejlíp tancovat?', 'Kdo z nás má nejradši čokoládu?', 'Kdo z nás se nejvíc směje?'],
+    ph: ['Jméno', 'Jméno', 'Jméno', 'Jméno'] },
+  hadej: { name: 'Hádej číslo', desc: 'Kolik? Kdy? Tipni si správné číslo.', n: 4,
+    ex: ['Kolik mám doma plyšáků?', 'Kolik mi bylo, když jsem se naučil/a jezdit na kole?', 'Kolik knížek jsem letos přečetl/a?', 'Kolik mám sourozenců a bratranců dohromady?'],
+    ph: ['3', '7', '12', '20'] },
+  vlastni: { name: 'Vlastní otázka', desc: 'Vymysli cokoli. Klidně přidej fotku.', n: 4, ex: [''], ph: ['Odpověď A', 'Odpověď B', 'Odpověď C', 'Odpověď D'] },
+};
+
+const otazek = n => n === 1 ? 'otázku' : n < 5 ? 'otázky' : 'otázek';
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const S = { view: 'home', sess: null, st: null, es: null, offset: 0, base: location.origin, joinCode: '', confettiFor: null };
+
+// ---------- úložiště ----------
+function sessions() { try { return JSON.parse(localStorage.getItem('nk_sessions') || '[]'); } catch { return []; } }
+function putSession(s) {
+  const list = sessions().filter(x => !(x.code === s.code && x.role === s.role));
+  list.unshift({ ...s, at: Date.now() });
+  try { localStorage.setItem('nk_sessions', JSON.stringify(list.slice(0, 8))); } catch {}
+}
+function dropSession(code, role) {
+  try { localStorage.setItem('nk_sessions', JSON.stringify(sessions().filter(x => !(x.code === code && (!role || x.role === role))))); } catch {}
+}
+function pref(k, v) { try { if (v === undefined) return localStorage.getItem('nk_' + k); localStorage.setItem('nk_' + k, v); } catch { return null; } }
+
+// ---------- síť ----------
+async function api(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error(j.error || 'Spojení se serverem selhalo.');
+  return j;
+}
+function authBody() { return S.sess.role === 'admin' ? { code: S.sess.code, admin: S.sess.token } : { code: S.sess.code, pid: S.sess.token }; }
+async function act(name, extra) {
+  try { await api('/api/act', { ...authBody(), act: name, ...(extra || {}) }); return true; }
+  catch (e) { toast(e.message); return false; }
+}
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3200); }
+
+function openGame(sess) {
+  closeStream();
+  S.sess = sess; S.st = null; S.view = 'game';
+  if (location.hash !== '#hra') history.pushState(null, '', location.pathname + '#hra');
+  render();
+  const q = new URLSearchParams({ code: sess.code, [sess.role === 'admin' ? 'admin' : 'pid']: sess.token });
+  const es = S.es = new EventSource('/api/stream?' + q);
+  es.onmessage = ev => {
+    const st = JSON.parse(ev.data);
+    S.offset = st.serverNow - Date.now();
+    S.st = st;
+    putSession({ ...sess, name: st.name });
+    render();
+  };
+  es.addEventListener('kicked', () => { toast('Administrátor tě z hry odebral.'); dropSession(sess.code, 'player'); goHome(); });
+  es.onerror = async () => {
+    if (es.readyState !== EventSource.CLOSED || S.es !== es) return;
+    try {
+      const r = await fetch('/api/check?code=' + sess.code);
+      if (r.status === 404) { toast('Tahle hra už neexistuje.'); dropSession(sess.code); return goHome(); }
+      if (r.ok && S.st == null) { toast('Do této hry už nejsi přihlášen/a.'); dropSession(sess.code, sess.role); return goHome(); }
+    } catch {}
+    setTimeout(() => { if (S.es === es && S.view === 'game') openGame(sess); }, 2500);
+  };
+}
+function closeStream() { if (S.es) { S.es.close(); S.es = null; } }
+function goHome(push = true) {
+  closeStream(); closeModal();
+  S.view = 'home'; S.st = null; S.sess = null;
+  if (push && location.hash) history.replaceState(null, '', location.pathname);
+  render();
+  scrollTo(0, 0);
+}
+addEventListener('popstate', () => { if (S.view !== 'home') goHome(false); });
+$('#homeBtn').onclick = () => goHome();
+$('#homeLink').onclick = e => { e.preventDefault(); goHome(); };
+
+// ---------- vykreslení ----------
+function render() {
+  const v = S.view;
+  $('#homeBtn').hidden = v === 'home';
+  topInfo.textContent = '';
+  if (v === 'home') return renderHome();
+  if (v === 'create') return renderCreate();
+  if (v === 'join') return renderJoin();
+  if (v === 'game') {
+    if (!S.st) { app.innerHTML = '<p class="loading">Připojuji se ke hře…</p>'; return; }
+    const st = S.st;
+    if (st.role === 'admin') { topInfo.textContent = `Kód ${st.code} · administrátor`; renderAdmin(st); }
+    else {
+      const me = st.players.find(p => p.id === st.me);
+      topInfo.textContent = me ? `${AV[me.avatar]} ${me.name} · ${me.score} b.` : `Kód ${st.code}`;
+      renderPlayer(st, me);
+    }
+    if (st.phase === 'end' && S.confettiFor !== st.code + st.total) { S.confettiFor = st.code + st.total; confetti(); }
+    if (st.phase !== 'end') S.confettiFor = null;
+    tick();
+  }
+}
+
+const ART = `<svg class="art" viewBox="0 0 400 340" role="img" aria-label="Kvízová kartička s otazníkem a barevnými žetony">
+  <g stroke="var(--line)" stroke-width="5" stroke-linejoin="round">
+    <rect x="96" y="40" width="220" height="250" rx="30" fill="var(--b)" transform="rotate(8 206 165)"/>
+    <rect x="80" y="30" width="220" height="250" rx="30" fill="var(--card)" transform="rotate(-6 190 155)"/>
+    <circle cx="70" cy="250" r="38" fill="var(--a)"/><circle cx="340" cy="80" r="30" fill="var(--c)"/>
+    <rect x="300" y="230" width="62" height="62" rx="14" fill="var(--d)" transform="rotate(12 331 261)"/>
+    <path d="M52 70l9 19 21 3-15 14 4 21-19-10-19 10 4-21-15-14 21-3z" fill="#FFCF3F"/>
+  </g>
+  <text x="190" y="205" text-anchor="middle" font-family="Baloo 2, sans-serif" font-weight="800" font-size="170" fill="var(--a)" stroke="var(--line)" stroke-width="5" transform="rotate(-6 190 155)">?</text>
+</svg>`;
+
+function renderHome() {
+  const list = sessions();
+  app.innerHTML = `
+  <section class="hero">
+    <div>
+      <h1>Náš <span>Kvíz</span></h1>
+      <p class="lead">Kvíz pro celou partu na mobilu i počítači. Zadej kód hry, nebo naskenuj QR kód z obrazovky administrátora.</p>
+      <form class="joinbox" id="joinForm" autocomplete="off">
+        <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="Kód hry" aria-label="Kód hry" value="${esc(S.joinCode)}">
+        <button class="btn primary big" type="submit">Hrát!</button>
+      </form>
+      <div class="row" style="margin-top:16px"><span class="hint">nebo</span>
+        <button class="btn blue" id="createBtn" type="button">Vytvořit novou hru</button></div>
+      ${list.length ? `<div class="resume"><h3>Rozehrané hry</h3><ul>${list.map((s, i) => `
+        <li><span class="t"><b>${esc(s.name || 'Hra')}</b> · kód ${esc(s.code)} · ${s.role === 'admin' ? 'administrátor' : 'hráč'}</span>
+        <button class="btn small green" data-resume="${i}">Pokračovat</button>
+        <button class="iconbtn" data-forget="${i}" aria-label="Zapomenout hru">×</button></li>`).join('')}</ul></div>` : ''}
+    </div>
+    ${ART}
+  </section>
+  <section class="steps">
+    <div class="card"><b>1. Admin vytvoří hru</b>Připraví otázky sám, nebo je nechá vymyslet hráče. Nastaví čas na odpověď.</div>
+    <div class="card"><b>2. Hráči se připojí</b>Stačí napsat čtyřmístný kód nebo naskenovat QR kód telefonem.</div>
+    <div class="card"><b>3. Hádáme a sbíráme body</b>Za správnou odpověď 100 bodů, za rychlost bonus. Na své otázky neodpovídáš.</div>
+  </section>`;
+  $('#joinForm').onsubmit = async e => {
+    e.preventDefault();
+    const code = $('#code').value.replace(/\D/g, '');
+    if (code.length < 4) return toast('Kód hry má 4 číslice.');
+    const existing = sessions().find(s => s.code === code && s.role === 'player');
+    try {
+      const r = await fetch('/api/check?code=' + code);
+      if (!r.ok) return toast('Hra s tímto kódem neexistuje.');
+      if (existing) return openGame(existing);
+      S.joinCode = code; S.joinName = (await r.json()).name; S.view = 'join'; render();
+    } catch { toast('Nepodařilo se spojit se serverem.'); }
+  };
+  $('#createBtn').onclick = () => { S.view = 'create'; render(); };
+  app.querySelectorAll('[data-resume]').forEach(b => b.onclick = () => openGame(list[b.dataset.resume]));
+  app.querySelectorAll('[data-forget]').forEach(b => b.onclick = () => { const s = list[b.dataset.forget]; dropSession(s.code, s.role); render(); });
+}
+
+function seg(name, values, current, label = v => v) {
+  return `<div class="seg" data-seg="${name}">${values.map(v => `<button type="button" data-v="${v}" aria-pressed="${v == current}">${label(v)}</button>`).join('')}</div>`;
+}
+function bindSeg(root, name, cb) {
+  const box = root.querySelector(`[data-seg="${name}"]`);
+  if (!box) return;
+  box.querySelectorAll('button').forEach(b => b.onclick = () => {
+    box.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    cb(b.dataset.v);
+  });
+}
+
+function renderCreate() {
+  const f = { mode: 'admin', time: 20, max: 3, bonus: true, shuffle: false };
+  app.innerHTML = `
+  <form class="card sheet" id="cf" style="margin:10px auto" autocomplete="off">
+    <h2>Nová hra</h2>
+    <div class="field"><label for="gname">Název hry</label><input id="gname" maxlength="60" placeholder="Například Narozeninový kvíz" value="Náš Kvíz"></div>
+    <div class="field"><label>Kdo vymyslí otázky?</label>
+      <div class="choices" data-seg="mode">
+        <button type="button" class="choice" data-v="admin" aria-pressed="true"><b>Já jako administrátor</b><span>Otázky připravím sám/sama a hráči jen hádají.</span></button>
+        <button type="button" class="choice" data-v="shared" aria-pressed="false"><b>Společný kvíz</b><span>Každý hráč přidá své otázky, ty se promíchají a hrají všichni.</span></button>
+      </div></div>
+    <div class="field" id="maxField" hidden><label>Kolik otázek může přidat jeden hráč?</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], f.max)}</div>
+    <div class="field"><label>Čas na odpověď</label>${seg('time', [10, 15, 20, 30, 45, 60, 90], f.time, v => v + ' s')}
+      <p class="hint" style="margin-top:6px">Čas můžeš později změnit, i během hry.</p></div>
+    <div class="field"><label class="switch"><input type="checkbox" id="bonus" checked> Bonus za rychlou odpověď (až +50 bodů)</label></div>
+    <div class="field" id="shufField"><label class="switch"><input type="checkbox" id="shuffle"> Promíchat pořadí otázek</label></div>
+    <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Vytvořit hru</button></div>
+  </form>`;
+  const root = $('#cf');
+  bindSeg(root, 'mode', v => { f.mode = v; $('#maxField').hidden = v !== 'shared'; $('#shufField').hidden = v === 'shared'; });
+  bindSeg(root, 'max', v => f.max = +v);
+  bindSeg(root, 'time', v => f.time = +v);
+  $('#back').onclick = () => goHome();
+  root.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const r = await api('/api/create', { name: $('#gname').value, mode: f.mode, time: f.time, maxPerPlayer: f.max, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
+      const sess = { code: r.code, role: 'admin', token: r.admin, name: $('#gname').value };
+      putSession(sess); openGame(sess);
+    } catch (err) { toast(err.message); }
+  };
+}
+
+function renderJoin() {
+  let avatar = +(pref('avatar') ?? Math.floor(Math.random() * AV.length)) || 0;
+  app.innerHTML = `
+  <form class="card sheet" id="jf" style="margin:10px auto" autocomplete="off">
+    <h2>Připojit se ke hře</h2>
+    <p class="hint" style="margin-bottom:14px">${esc(S.joinName || 'Hra')} · kód <b>${esc(S.joinCode)}</b></p>
+    <div class="field"><label for="pname">Jak se jmenuješ?</label><input id="pname" maxlength="24" placeholder="Tvoje jméno" value="${esc(pref('name') || '')}"></div>
+    <div class="field"><label>Vyber si zvířátko</label><div class="avatars">${AV.map((a, i) => `<button type="button" data-a="${i}" aria-pressed="${i === avatar}" aria-label="Zvířátko ${i + 1}">${a}</button>`).join('')}</div></div>
+    <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Jdu hrát!</button></div>
+  </form>`;
+  app.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { avatar = +b.dataset.a; app.querySelectorAll('[data-a]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  $('#back').onclick = () => goHome();
+  if (!$('#pname').value) $('#pname').focus();
+  $('#jf').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('#pname').value.trim();
+    if (!name) return toast('Napiš své jméno.');
+    try {
+      const r = await api('/api/join', { code: S.joinCode, name, avatar });
+      pref('name', name); pref('avatar', avatar);
+      const sess = { code: S.joinCode, role: 'player', token: r.pid, name: S.joinName };
+      putSession(sess); openGame(sess);
+    } catch (err) { toast(err.message); }
+  };
+}
+
+// ---------- společné kousky ----------
+const pName = (st, id) => { const p = st.players.find(x => x.id === id); return p ? p.name : 'Někdo, kdo odešel'; };
+const pAv = (st, id) => { const p = st.players.find(x => x.id === id); return p ? AV[p.avatar] : '👋'; };
+function timerTotal(st) { return ((st.q && st.q.time) || st.settings.time) * 1000; }
+function remaining(st) { return Math.max(0, st.deadline - (Date.now() + S.offset)); }
+function tick() {
+  const st = S.st;
+  if (!st || st.phase !== 'question') return;
+  const rem = remaining(st), tot = timerTotal(st);
+  const secs = Math.ceil(Math.min(rem, tot) / 1000);
+  const p = Math.max(0, Math.min(1, rem / tot));
+  document.querySelectorAll('[data-timer]').forEach(el => { el.style.setProperty('--p', p); const s = el.querySelector('span'); if (s) s.textContent = secs; });
+  document.querySelectorAll('[data-tbar]').forEach(el => el.style.width = (p * 100) + '%');
+  if (rem <= 0) document.querySelectorAll('.ans[data-choice]').forEach(b => b.disabled = true);
+}
+setInterval(tick, 200);
+
+function answersHtml(st, opts) {
+  const q = st.q, rev = st.phase !== 'question';
+  const max = Math.max(1, ...(st.dist || [0]));
+  const cls = ['answers'];
+  if (rev) cls.push('revealed'); else if (opts.picked != null) cls.push('picked');
+  return `<div class="${cls.join(' ')}">${q.options.map((o, i) => {
+    const who = rev && st.answeredBy ? Object.entries(st.answeredBy).filter(([, c]) => c === i).map(([pid]) => pAv(st, pid)) : [];
+    const c = [rev && i === q.correct ? 'right' : '', opts.picked === i ? 'sel' : ''].join(' ');
+    return `<button class="ans ${c}" ${opts.clickable && !rev ? `data-choice="${i}"` : 'disabled'} type="button">
+      ${SH[i]}<span class="t">${esc(o)}</span>
+      ${who.length ? `<span class="who" aria-label="Kdo odpověděl">${who.slice(0, 8).join('')}${who.length > 8 ? '…' : ''}</span>` : ''}
+      ${st.dist && (rev || opts.showCounts) ? `<span class="n">${st.dist[i]}</span><span class="fill" style="width:${st.dist[i] / max * 100}%"></span>` : ''}
+    </button>`;
+  }).join('')}</div>`;
+}
+function photoHtml(q) { return q.photo ? `<img class="photo" src="/photo/${esc(q.photo)}" alt="Fotka k otázce">` : ''; }
+function rankOf(st, id) {
+  const sorted = st.players.slice().sort((a, b) => b.score - a.score);
+  const me = sorted.find(p => p.id === id);
+  return me ? sorted.filter(p => p.score > me.score).length + 1 : null;
+}
+function boardHtml(st, limit) {
+  const sorted = st.players.slice().sort((a, b) => b.score - a.score);
+  if (!sorted.length) return '<p class="empty">Zatím žádní hráči.</p>';
+  return `<ol class="board">${sorted.slice(0, limit || 99).map(p => `
+    <li class="${p.id === st.me ? 'meRow' : ''}"><span class="pos">${sorted.filter(x => x.score > p.score).length + 1}.</span><span class="av">${AV[p.avatar]}</span>
+    <span class="nm">${esc(p.name)}</span><span class="pts">${p.score} b.</span></li>`).join('')}</ol>`;
+}
+function podiumHtml(st) {
+  const s = st.players.slice().sort((a, b) => b.score - a.score);
+  const slot = (p, n) => p ? `<div class="pod p${n}"><span class="av">${AV[p.avatar]}</span><div class="nm">${esc(p.name)}</div><div>${p.score} b.</div><div class="blk">${n}</div></div>` : '<div></div>';
+  return `<div class="podium">${slot(s[1], 2)}${slot(s[0], 1)}${slot(s[2], 3)}</div>`;
+}
+function playersHtml(st, kick) {
+  if (!st.players.length) return '<p class="empty">Zatím se nikdo nepřipojil. Ukaž ostatním kód nebo QR kód.</p>';
+  return `<ul class="players">${st.players.map(p => `<li class="${p.online ? '' : 'off'}" title="${p.online ? 'připojen/a' : 'odpojen/a'}">
+    <span class="av">${AV[p.avatar]}</span>${esc(p.name)}${st.mode === 'shared' ? ` <span class="badge">${p.qCount}/${st.settings.maxPerPlayer}</span>` : ''}
+    ${kick ? `<button class="x" data-kick="${esc(p.id)}" aria-label="Odebrat hráče ${esc(p.name)}">×</button>` : ''}</li>`).join('')}</ul>`;
+}
+function qItem(st, q, i, o) {
+  const tp = TYPES[q.type] || TYPES.vlastni;
+  return `<li class="${o.cls || ''}"><span class="qnum">${i + 1}</span>
+    <div><div class="qtext">${q.photo ? `<img class="thumb" src="/photo/${esc(q.photo)}" alt=""> ` : ''}${esc(q.text)}</div>
+    <div class="qmeta">${esc(tp.name)}${o.author ? ' · od ' + esc(q.authorId ? pName(st, q.authorId) : 'administrátora') : ''} · správně: <span class="ok">${esc(q.options[q.correct])}</span>${q.time ? ` · ${q.time} s` : ''}</div></div>
+    <div class="qact">${o.move ? `<button class="iconbtn" data-up="${esc(q.id)}" aria-label="Posunout výš">↑</button>` : ''}
+    ${o.edit !== false ? `<button class="iconbtn" data-edit="${esc(q.id)}" aria-label="Upravit otázku">✎</button>` : ''}</div></li>`;
+}
+
+// ---------- administrátor ----------
+function joinUrl(code) { return S.base.replace(/\/$/, '') + '/?kod=' + code; }
+function qrSvg(text) {
+  try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
+  catch { return '<p class="hint">QR kód nejde vytvořit.</p>'; }
+}
+function renderAdmin(st) {
+  const modeLabel = st.mode === 'shared' ? 'Společný kvíz' : 'Otázky od administrátora';
+  if (st.phase === 'lobby') {
+    const url = joinUrl(st.code);
+    const host = S.base.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    app.innerHTML = `
+    <div class="bar"><h2>${esc(st.name)}</h2><span class="badge">${modeLabel}</span><span class="spacer"></span>
+      <button class="btn small" id="setBtn">Nastavení</button>
+      <button class="btn primary big" id="startBtn" ${st.questions.length ? '' : 'disabled'}>Spustit hru</button></div>
+    <div class="grid2">
+      <section class="card codebox">
+        <h3>Připojte se!</h3>
+        <p class="hint">Na adrese <b>${esc(host)}</b> zadejte kód</p>
+        <div class="code">${esc(st.code)}</div>
+        <div class="qr">${qrSvg(url)}</div>
+        <p class="link">${esc(url)}</p>
+        <button class="btn small" id="copyBtn" style="margin-top:10px">Kopírovat odkaz</button>
+      </section>
+      <div class="stack-gap">
+        <section class="card"><h3>Hráči (${st.players.length})</h3>${playersHtml(st, true)}</section>
+        <section class="card">
+          <div class="row"><h3>Otázky (${st.questions.length})</h3><span class="spacer"></span><button class="btn small blue" id="addQ">Přidat otázku</button></div>
+          ${st.mode === 'shared' ? `<p class="hint" style="margin-top:6px">Hráči teď na svých zařízeních vymýšlejí otázky (každý 1 až ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}). Po spuštění se promíchají a nikdo nedostane svou vlastní. Můžeš je upravit.</p>` : ''}
+          ${st.questions.length ? `<ol class="qlist">${st.questions.map((q, i) => qItem(st, q, i, { author: st.mode === 'shared', move: st.mode === 'admin' && i > 0 })).join('')}</ol>`
+            : `<p class="empty" style="margin-top:12px">${st.mode === 'shared' ? 'Zatím žádný hráč nepřidal otázku.' : 'Zatím tu nejsou žádné otázky. Přidej první!'}</p>`}
+        </section>
+      </div>
+    </div>`;
+    $('#copyBtn').onclick = () => copy(url);
+    $('#addQ').onclick = () => openEditor(null);
+    $('#startBtn').onclick = () => act('start');
+    $('#setBtn').onclick = openSettings;
+    bindAdminLists(st);
+    return;
+  }
+  if (st.phase === 'end') {
+    app.innerHTML = `
+    <section class="card result" style="margin-bottom:20px"><h1>Konec hry!</h1><p class="hint" style="margin-top:6px">${esc(st.name)} · ${st.total} otázek</p>${podiumHtml(st)}</section>
+    <div class="play"><section class="card"><h3>Celkové pořadí</h3>${boardHtml(st)}</section>
+    <section class="card stack-gap"><h3>Co dál?</h3>
+      <button class="btn green wide" id="againBtn">Hrát znovu se stejnými otázkami</button>
+      <button class="btn wide" id="homeBtn2">Hlavní stránka</button>
+      <p class="hint">Po „Hrát znovu“ se hra vrátí do čekárny: hráči zůstanou připojení a můžeš upravit otázky.</p></section></div>
+    <section class="card" style="margin-top:20px"><h3>Otázky ve hře</h3><ol class="qlist">${st.order.map((id, i) => { const q = st.questions.find(x => x.id === id); return q ? qItem(st, q, i, { author: st.mode === 'shared' }) : ''; }).join('')}</ol>
+    <p class="hint" style="margin-top:8px">Když opravíš správnou odpověď, body se přepočítají.</p></section>`;
+    $('#againBtn').onclick = () => act('restart');
+    $('#homeBtn2').onclick = () => goHome();
+    bindAdminLists(st);
+    return;
+  }
+  // otázka nebo vyhodnocení
+  const q = st.q, last = st.idx + 1 >= st.total, rev = st.phase === 'reveal';
+  app.innerHTML = `
+  <div class="bar"><span class="badge">Otázka ${st.idx + 1} / ${st.total}</span><span class="badge">Kód ${esc(st.code)}</span><span class="spacer"></span>
+    <button class="btn small" id="editCur">Upravit otázku</button>
+    ${rev ? '' : '<button class="btn small" id="plus10">+10 s</button>'}
+    <button class="btn small" id="setBtn">Nastavení</button>
+    <button class="btn small" id="endBtn">Ukončit hru</button></div>
+  <div class="play">
+    <section class="card stage">
+      <div class="qhead"><div class="qbig">${esc(q.text)}</div>${rev ? '' : '<div class="timer" data-timer><span></span></div>'}</div>
+      ${photoHtml(q)}
+      ${answersHtml(st, { showCounts: false })}
+      <div class="status">
+        <span>${rev ? (st.mode === 'shared' ? `Otázku vymyslel/a: ${q.authorId ? pAv(st, q.authorId) + ' ' + esc(pName(st, q.authorId)) : 'administrátor'}` : `Správně odpovědělo ${st.answeredBy ? Object.values(st.answeredBy).filter(c => c === q.correct).length : 0} z ${st.answered}`)
+          : `Odpovědělo ${st.answered} z ${st.eligible}`}</span>
+        <button class="btn ${rev ? 'green' : 'primary'} big" id="nextBtn">${rev ? (last ? 'Konec a výsledky' : 'Další otázka') : 'Ukázat odpověď'}</button>
+      </div>
+      ${rev ? '' : `<div class="dots" aria-label="Kdo už odpověděl">${st.players.filter(p => p.id !== q.authorId).map(p => `<span class="${st.answeredBy && p.id in st.answeredBy ? 'y' : ''}" title="${esc(p.name)}">${AV[p.avatar]}</span>`).join('')}</div>`}
+    </section>
+    <aside class="side">
+      <section class="card"><h3>Pořadí</h3>${boardHtml(st, 10)}</section>
+      <section class="card"><h3>Otázky</h3><ol class="qlist">${st.order.map((id, i) => { const x = st.questions.find(y => y.id === id); return x ? qItem(st, x, i, { cls: i < st.idx ? 'done' : i === st.idx ? 'now' : '' }) : ''; }).join('')}</ol>
+        <button class="btn small wide" id="addQ" style="margin-top:10px">Přidat otázku na konec</button></section>
+    </aside>
+  </div>`;
+  $('#editCur').onclick = () => openEditor(st.questions.find(x => x.id === q.id));
+  if (!rev) $('#plus10').onclick = () => act('addTime', { sec: 10 });
+  $('#setBtn').onclick = openSettings;
+  $('#endBtn').onclick = async () => { if (await ask('Opravdu ukončit hru a ukázat výsledky?', 'Ukončit')) act('end'); };
+  $('#nextBtn').onclick = () => act('next');
+  $('#addQ').onclick = () => openEditor(null);
+  bindAdminLists(st);
+}
+function bindAdminLists(st) {
+  app.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEditor(st.questions.find(q => q.id === b.dataset.edit)));
+  app.querySelectorAll('[data-up]').forEach(b => b.onclick = () => act('moveQuestion', { qid: b.dataset.up, dir: -1 }));
+  app.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => { if (await ask(`Odebrat hráče ${pName(st, b.dataset.kick)} ze hry?`, 'Odebrat')) act('kick', { pid: b.dataset.kick }); });
+}
+
+// ---------- hráč ----------
+function renderPlayer(st, me) {
+  if (!me) { app.innerHTML = '<p class="loading">Připojuji…</p>'; return; }
+  if (st.phase === 'lobby') {
+    const mine = st.myQuestions || [];
+    app.innerHTML = `
+    <div class="grid2 pl">
+      <div class="stack-gap">
+        <section class="card">
+          <div class="me"><span class="av">${AV[me.avatar]}</span><div><h2>${esc(me.name)}</h2><p class="hint">jsi ve hře „${esc(st.name)}“ · kód ${esc(st.code)}</p></div></div>
+          <div class="wait"><div class="bounce"><i></i><i></i><i></i></div><p>Čekáme, až administrátor spustí hru.</p></div>
+        </section>
+      ${st.mode === 'shared' ? `<section class="card">
+        <div class="row"><h3>Tvoje otázky (${mine.length}/${st.settings.maxPerPlayer})</h3><span class="spacer"></span>
+        ${mine.length < st.settings.maxPerPlayer ? '<button class="btn blue small" id="addQ">Přidat otázku</button>' : ''}</div>
+        <p class="hint" style="margin-top:6px">Vymysli ${st.settings.maxPerPlayer === 1 ? '1 otázku' : `1 až ${st.settings.maxPerPlayer} ${otazek(st.settings.maxPerPlayer)}`}. Všechny se promíchají s otázkami ostatních. Na svoje otázky pak neodpovídáš, jen se díváš, jak to ostatní hádají.</p>
+        ${mine.length ? `<ol class="qlist">${mine.map((q, i) => qItem(st, q, i, {})).join('')}</ol>` : '<p class="empty" style="margin-top:12px">Zatím nemáš žádnou otázku. Přidej aspoň jednu!</p>'}
+      </section>` : `<section class="card"><h3>Jak se hraje?</h3><p style="margin-top:8px">Na obrazovce se objeví otázka a čtyři barevné odpovědi. Klepni na tu, kterou myslíš, že je správná. Čím rychleji, tím víc bodů!</p></section>`}
+      </div>
+      <div class="stack-gap">
+        <section class="card"><h3>Hráči (${st.players.length})</h3>${playersHtml(st, false)}</section>
+        <button class="btn ghost" id="leaveBtn">Odejít ze hry</button>
+      </div>
+    </div>`;
+    const add = $('#addQ'); if (add) add.onclick = () => openEditor(null);
+    app.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEditor(mine.find(q => q.id === b.dataset.edit)));
+    $('#leaveBtn').onclick = async () => {
+      if (!(await ask('Opravdu chceš odejít ze hry?' + (mine.length ? ' Tvoje otázky se smažou.' : ''), 'Odejít'))) return;
+      if (await act('leave')) { dropSession(st.code, 'player'); goHome(); }
+    };
+    return;
+  }
+  if (st.phase === 'end') {
+    const r = rankOf(st, me.id);
+    app.innerHTML = `
+    <section class="card result" style="margin-bottom:20px"><h1>${r === 1 ? 'Vyhrál/a jsi!' : 'Konec hry!'}</h1>
+      <p style="margin-top:6px;font-size:20px">Jsi <b>${r}.</b> z ${st.players.length} se ${me.score} body.</p>${podiumHtml(st)}</section>
+    <div class="play"><section class="card"><h3>Celkové pořadí</h3>${boardHtml(st)}</section>
+    <section class="card stack-gap"><p>Díky za hru! Pokud administrátor spustí další kolo, objeví se tu samo.</p><button class="btn wide" id="homeBtn2">Hlavní stránka</button></section></div>`;
+    $('#homeBtn2').onclick = () => goHome();
+    return;
+  }
+  const q = st.q, rev = st.phase === 'reveal';
+  let head = '';
+  if (st.mine) head = `<section class="card mine"><h2>Tohle je tvoje otázka!</h2><p style="margin-top:6px">${rev ? 'Podívej se, jak to ostatní uhodli.' : 'Ostatní teď hádají. Neprozraď správnou odpověď!'}</p></section>`;
+  else if (rev) {
+    const ok = st.myPoints > 0;
+    head = st.myAnswer == null
+      ? `<section class="card result no"><div class="big">Čas vypršel</div><p>Tentokrát jsi nestihl/a odpovědět.</p></section>`
+      : `<section class="card result ${ok ? 'ok' : 'no'}"><div class="big">${ok ? 'Správně!' : 'Vedle!'}</div><p style="font-size:20px">${ok ? `+${st.myPoints} bodů` : 'Příště to vyjde.'}</p></section>`;
+  }
+  const rank = rankOf(st, me.id);
+  app.innerHTML = `
+  <div class="bar"><span class="badge">Otázka ${st.idx + 1} / ${st.total}</span><span class="spacer"></span><span class="badge">${rank}. místo · ${me.score} b.</span></div>
+  <div class="stack-gap" style="max-width:900px;margin:0 auto">
+    ${head}
+    ${rev ? '' : '<div class="tbar"><i data-tbar></i></div>'}
+    <section class="card stage">
+      <div class="qhead"><div class="qbig">${esc(q.text)}</div>${rev ? '' : '<div class="timer" data-timer><span></span></div>'}</div>
+      ${photoHtml(q)}
+      ${answersHtml(st, { clickable: !st.mine && st.myAnswer == null, picked: st.myAnswer })}
+      ${!rev && st.myAnswer != null ? '<p class="status" style="justify-content:center">Odpověď odeslána! Čekáme na ostatní…</p>' : ''}
+      ${rev && st.mode === 'shared' && !st.mine ? `<p class="hint">Otázku vymyslel/a: ${q.authorId ? pAv(st, q.authorId) + ' ' + esc(pName(st, q.authorId)) : 'administrátor'}</p>` : ''}
+    </section>
+    ${rev ? `<section class="card"><h3>Pořadí</h3>${boardHtml(st, 10)}</section>` : ''}
+  </div>`;
+  app.querySelectorAll('[data-choice]').forEach(b => b.onclick = () => {
+    if (remaining(st) <= 0) return;
+    app.querySelectorAll('[data-choice]').forEach(x => x.disabled = true);
+    b.classList.add('sel'); b.closest('.answers').classList.add('picked');
+    act('answer', { choice: +b.dataset.choice });
+  });
+}
+
+// ---------- modální okna ----------
+function openModal(html) { modal.innerHTML = `<div class="card sheet" role="dialog" aria-modal="true">${html}</div>`; modal.hidden = false; document.body.style.overflow = 'hidden'; }
+function closeModal() { modal.hidden = true; modal.innerHTML = ''; document.body.style.overflow = ''; }
+modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !modal.hidden) closeModal(); });
+function ask(text, okLabel) {
+  return new Promise(res => {
+    openModal(`<h2>${esc(text)}</h2><div class="row end" style="margin-top:20px"><button class="btn" id="mNo">Zpět</button><button class="btn primary" id="mYes">${esc(okLabel)}</button></div>`);
+    $('#mNo').onclick = () => { closeModal(); res(false); };
+    $('#mYes').onclick = () => { closeModal(); res(true); };
+  });
+}
+function copy(text) {
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast('Odkaz zkopírován.'), () => toast(text));
+}
+
+function openSettings() {
+  const st = S.st, s = { ...st.settings };
+  const times = [10, 15, 20, 30, 45, 60, 90, 120];
+  openModal(`<h2>Nastavení hry</h2>
+    <div class="field"><label for="sName">Název hry</label><input id="sName" maxlength="60" value="${esc(st.name)}"></div>
+    <div class="field"><label>Čas na odpověď</label>${seg('time', times.includes(s.time) ? times : [...times, s.time].sort((a, b) => a - b), s.time, v => v + ' s')}
+      ${st.phase === 'question' ? '<p class="hint" style="margin-top:6px">Nový čas platí od další otázky. U právě běžící otázky použij „+10 s“.</p>' : ''}</div>
+    ${st.mode === 'shared' ? `<div class="field"><label>Otázek na jednoho hráče</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], s.maxPerPlayer)}</div>` : ''}
+    <div class="field"><label class="switch"><input type="checkbox" id="sBonus" ${s.speedBonus ? 'checked' : ''}> Bonus za rychlou odpověď</label></div>
+    ${st.mode === 'admin' ? `<div class="field"><label class="switch"><input type="checkbox" id="sShuf" ${s.shuffle ? 'checked' : ''}> Promíchat pořadí otázek při startu</label></div>` : ''}
+    <div class="row end"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Uložit</button></div>`);
+  const root = modal.firstElementChild;
+  bindSeg(root, 'time', v => s.time = +v);
+  bindSeg(root, 'max', v => s.maxPerPlayer = +v);
+  $('#mNo').onclick = closeModal;
+  $('#mSave').onclick = async () => {
+    s.speedBonus = $('#sBonus').checked;
+    if ($('#sShuf')) s.shuffle = $('#sShuf').checked;
+    if (await act('settings', { name: $('#sName').value, settings: s })) { closeModal(); toast('Uloženo.'); }
+  };
+}
+
+// editor otázky
+let E = null;
+function openEditor(q) {
+  if (q) { E = { id: q.id, type: q.type, text: q.text, options: q.options.slice(), correct: q.correct, photo: q.photo, time: q.time || '', authorId: q.authorId, exI: 0 }; return drawEditor(); }
+  E = null;
+  openModal(`<h2>Jaký typ otázky chceš?</h2>
+    <div class="types">${Object.entries(TYPES).map(([k, t]) => `<button class="type" data-type="${k}"><b>${esc(t.name)}</b><span>${esc(t.desc)}</span></button>`).join('')}</div>
+    <div class="row end" style="margin-top:16px"><button class="btn" id="mNo">Zavřít</button></div>`);
+  $('#mNo').onclick = closeModal;
+  modal.querySelectorAll('[data-type]').forEach(b => b.onclick = () => {
+    const t = TYPES[b.dataset.type];
+    E = { id: null, type: b.dataset.type, text: t.ex[0], options: t.fixed ? t.fixed.slice() : Array(t.n).fill(''), correct: 0, photo: null, time: '', exI: 0 };
+    drawEditor();
+  });
+}
+function drawEditor() {
+  const t = TYPES[E.type] || TYPES.vlastni, st = S.st, isAdmin = st.role === 'admin';
+  const names = t.names ? st.players.map(p => p.name) : [];
+  openModal(`<h2>${E.id ? 'Upravit otázku' : 'Nová otázka'}</h2>
+    <p class="row" style="margin-bottom:14px"><span class="badge">${esc(t.name)}</span>${E.id ? '' : '<button class="btn ghost small" id="chType">Změnit typ</button>'}</p>
+    <div class="field"><label for="eText">Otázka</label><textarea id="eText" maxlength="220" placeholder="Napiš otázku">${esc(E.text)}</textarea>
+      ${t.ex.length > 1 ? '<button class="btn small" id="idea" type="button" style="margin-top:8px">Dej mi nápad</button>' : ''}</div>
+    <div class="field"><label>Odpovědi <span class="hint">(klepni na barevný čtvereček u té správné)</span></label>
+      <div class="opts">${E.options.map((o, i) => `<div class="opt ${i === E.correct ? 'right' : ''}">
+        <button type="button" class="mark" data-ok="${i}" aria-label="Označit odpověď ${LETTER[i]} jako správnou" aria-pressed="${i === E.correct}">${SH[i]}</button>
+        <div><input data-o="${i}" maxlength="90" value="${esc(o)}" placeholder="${esc((t.ph || [])[i] || 'Odpověď')}" ${t.fixed ? 'readonly' : ''}>${i === E.correct ? '<span class="ck">Správná odpověď</span>' : ''}</div>
+        ${!t.fixed && E.options.length > 2 ? `<button type="button" class="iconbtn" data-rm="${i}" aria-label="Odebrat odpověď">×</button>` : '<span></span>'}</div>`).join('')}</div>
+      ${!t.fixed && E.options.length < 4 ? '<button type="button" class="btn small" id="addO" style="margin-top:8px">Přidat odpověď</button>' : ''}
+      ${names.length ? `<p class="hint" style="margin-top:8px">Doplnit jméno hráče:</p><div class="chips">${names.map((n, i) => `<button type="button" data-nm="${i}">${esc(n)}</button>`).join('')}</div>` : ''}
+    </div>
+    <div class="field"><label>Fotka <span class="hint">(nepovinné)</span></label>
+      <div class="photoPrev">${E.photo ? `<img src="/photo/${esc(E.photo)}" alt="Náhled fotky"><button type="button" class="btn small" id="rmPhoto">Odebrat fotku</button>` : ''}
+      <span class="btn small filebtn">${E.photo ? 'Vyměnit fotku' : 'Přidat fotku'}<input type="file" accept="image/*" id="ePhoto" aria-label="Vybrat fotku"></span></div></div>
+    ${isAdmin ? `<div class="field"><label for="eTime">Vlastní čas na tuto otázku <span class="hint">(prázdné = ${st.settings.time} s)</span></label><input id="eTime" type="number" min="5" max="300" inputmode="numeric" value="${esc(E.time)}" style="max-width:160px"></div>` : ''}
+    <div class="row">${E.id && canDelete() ? '<button class="btn small" id="eDel" type="button">Smazat</button>' : ''}<span class="spacer"></span>
+      <button class="btn" id="mNo" type="button">Zrušit</button><button class="btn primary" id="eSave" type="button">Uložit otázku</button></div>`);
+  const sync = () => {
+    E.text = $('#eText').value;
+    modal.querySelectorAll('[data-o]').forEach(inp => E.options[+inp.dataset.o] = inp.value);
+    if ($('#eTime')) E.time = $('#eTime').value;
+  };
+  modal.oninput = sync;
+  const ch = $('#chType'); if (ch) ch.onclick = () => openEditor(null);
+  const idea = $('#idea'); if (idea) idea.onclick = () => { E.exI = (E.exI + 1) % t.ex.length; $('#eText').value = E.text = t.ex[E.exI]; };
+  modal.querySelectorAll('[data-ok]').forEach(b => b.onclick = () => { sync(); E.correct = +b.dataset.ok; drawEditor(); });
+  modal.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); const i = +b.dataset.rm; E.options.splice(i, 1); if (E.correct >= i && E.correct > 0) E.correct--; drawEditor(); });
+  const addO = $('#addO'); if (addO) addO.onclick = () => { sync(); E.options.push(''); drawEditor(); };
+  modal.querySelectorAll('[data-nm]').forEach(b => b.onclick = () => {
+    sync(); const n = names[+b.dataset.nm];
+    let i = E.options.findIndex(o => !o.trim());
+    if (i < 0) { if (E.options.length < 4) { E.options.push(''); i = E.options.length - 1; } else return toast('Všechny odpovědi jsou vyplněné.'); }
+    E.options[i] = n; drawEditor();
+  });
+  const rmP = $('#rmPhoto'); if (rmP) rmP.onclick = () => { sync(); E.photo = null; drawEditor(); };
+  $('#ePhoto').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    sync(); toast('Nahrávám fotku…');
+    try { const data = await shrink(f); const r = await api('/api/photo', { ...authBody(), data }); E.photo = r.id; drawEditor(); toast('Fotka přidána.'); }
+    catch (err) { toast(err.message || 'Fotku se nepodařilo nahrát.'); }
+  };
+  $('#mNo').onclick = closeModal;
+  const del = $('#eDel'); if (del) del.onclick = async () => { const id = E.id; if (await ask('Opravdu smazat tuto otázku?', 'Smazat')) act('deleteQuestion', { qid: id }); };
+  $('#eSave').onclick = async () => {
+    sync();
+    if (!E.text.trim()) return toast('Napiš otázku.');
+    if (E.options.filter(o => o.trim()).length < 2) return toast('Vyplň aspoň 2 odpovědi.');
+    if (!E.options[E.correct] || !E.options[E.correct].trim()) return toast('Správná odpověď nesmí být prázdná.');
+    // prázdné odpovědi vyhodíme a posuneme index správné
+    const opts = [], ci = E.options.reduce((acc, o, i) => { if (o.trim()) { if (i === E.correct) acc = opts.length; opts.push(o.trim()); } return acc; }, 0);
+    const q = { id: E.id, type: E.type, text: E.text, options: opts, correct: ci, photo: E.photo, time: E.time ? +E.time : null };
+    if (await act('saveQuestion', { q })) { closeModal(); toast('Otázka uložena.'); }
+  };
+}
+function canDelete() {
+  const st = S.st;
+  if (st.role !== 'admin') return st.phase === 'lobby';
+  if (st.phase === 'lobby') return true;
+  const pos = st.order.indexOf(E.id);
+  return pos > st.idx;
+}
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((ok, err) => { img.onload = ok; img.onerror = () => err(new Error('Tenhle soubor neumím otevřít jako obrázek.')); img.src = url; });
+    const k = Math.min(1, 1100 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.8);
+  } finally { URL.revokeObjectURL(url); }
+}
+function confetti() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = document.createElement('div'); box.className = 'confetti';
+  const cols = ['#FF6B5B', '#4C8DFF', '#2DBE7E', '#FF5FA2', '#FFCF3F'];
+  box.innerHTML = Array.from({ length: 70 }, (_, i) => `<i style="left:${Math.random() * 100}%;background:${cols[i % 5]};animation-duration:${2 + Math.random() * 2.5}s;animation-delay:${Math.random() * .8}s"></i>`).join('');
+  document.body.appendChild(box); setTimeout(() => box.remove(), 5500);
+}
+
+// ---------- start ----------
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const kod = (params.get('kod') || '').replace(/\D/g, '');
+  if (kod) { S.joinCode = kod; history.replaceState(null, '', location.pathname); }
+  if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+    try { const info = await (await fetch('/api/info')).json(); if (info.lan && info.lan[0]) S.base = info.lan[0]; } catch {}
+  }
+  if (kod) {
+    const ex = sessions().find(s => s.code === kod && s.role === 'player');
+    if (ex) return openGame(ex);
+    try { const r = await fetch('/api/check?code=' + kod); if (r.ok) { S.joinName = (await r.json()).name; S.view = 'join'; } else toast('Hra s tímto kódem neexistuje.'); } catch {}
+  }
+  render();
+})();
+}
