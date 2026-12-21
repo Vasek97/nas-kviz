@@ -471,6 +471,7 @@ function bindAdminLists(st) {
   const ws = $('#wheelSet'); if (ws) ws.onclick = openWheelSettings;
   const wo = $('#wheelOpen'); if (wo) wo.onclick = () => act('wheelOpen', { on: !st.wheel.open });
   const wc = $('#wheelCopy'); if (wc) wc.onclick = () => copy(wheelSummary(st));
+  const wd = $('#wheelCsv'); if (wd) wd.onclick = () => downloadWins(st);
   app.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEditor(st.questions.find(q => q.id === b.dataset.edit)));
   app.querySelectorAll('[data-up]').forEach(b => b.onclick = () => act('moveQuestion', { qid: b.dataset.up, dir: -1 }));
   app.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => { if (await ask(`Odebrat hráče ${pName(st, b.dataset.kick)} ze hry?`, 'Odebrat')) act('kick', { pid: b.dataset.kick }); });
@@ -629,10 +630,30 @@ function wheelAdminCard(st) {
     ${end ? `<button class="btn small ${w.open ? '' : 'primary'}" id="wheelOpen">${w.open ? 'Zastavit kolo' : 'Spustit kolo štěstí'}</button>` : ''}</div>
     <p class="hint" style="margin-top:6px">${end ? (w.open ? 'Hráči teď točí na svých telefonech.' : 'Až kolo spustíš, každý hráč si na telefonu zatočí.') : 'Na konci hry si každý zatočí. Výhry můžeš napsat každému zvlášť. Počet zatočení se řídí umístěním: 1. místo 3×, 2. a 3. místo 2×, ostatní 1×. Můžeš ho změnit.'}</p>
     ${ps.length ? `<ul class="wlist">${rows}</ul>` : '<p class="empty">Zatím žádní hráči.</p>'}
-    ${end && ps.some(p => (w.players[p.id] || {}).results?.length) ? '<button class="btn small" id="wheelCopy" style="margin-top:10px">Kopírovat přehled výher</button>' : ''}</section>`;
+    ${end && ps.some(p => (w.players[p.id] || {}).results?.length) ? `<div class="row" style="margin-top:10px"><button class="btn small primary" id="wheelCsv">Stáhnout výhry (Excel)</button><button class="btn small" id="wheelCopy">Kopírovat přehled výher</button></div>
+      <p class="hint" style="margin-top:6px">Výhry si stáhni hned po hře. Hra se po 48 hodinách (nebo při restartu serveru) smaže.</p>` : ''}</section>`;
 }
 function wheelSummary(st) {
   return st.players.filter(p => !p.isAdmin).map(p => { const x = st.wheel.players[p.id]; return `${p.name}: ${x && x.results.length ? x.results.map(r => r.item).join(', ') : '–'}`; }).join('\n');
+}
+function downloadWins(st) {
+  const cell = v => { v = String(v ?? ''); return /[";\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const sorted = st.players.filter(p => !p.isAdmin).slice().sort((a, b) => b.score - a.score);
+  const rows = [['Jméno', 'Umístění', 'Body', 'Výhra', 'Vylosováno', 'Vydáno']];
+  for (const p of sorted) {
+    const rank = sorted.filter(x => x.score > p.score).length + 1;
+    const res = (st.wheel.players[p.id] || {}).results || [];
+    if (!res.length) rows.push([p.name, rank + '.', p.score, '–', '', '']);
+    for (const r of res) rows.push([p.name, rank + '.', p.score, r.item, new Date(r.at).toLocaleString('cs-CZ'), '']);
+  }
+  const csv = '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n');
+  const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `vyhry-${(st.name || 'kviz').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-${stamp}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Výhry staženy.');
 }
 function openWheelSettings() {
   const st = S.st, w = st.wheel, ps = st.players.filter(p => !p.isAdmin);

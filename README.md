@@ -42,7 +42,7 @@ Tlačítko **Hlavní stránka** je vždy nahoře. Z hlavní stránky se jde do r
 
 Při vytváření hry zvol **Pro koho je kvíz? → Firemní kvíz**. Hra funguje stejně (otázky od admina i společný kvíz), jen nabízí firemní typy otázek: **Z mého pracoviště**, **Moje nej…** (s pracovními nápady), **Znáš naši firmu?** a vlastní otázku.
 
-**Kolo štěstí:** v čekárně i na konci je karta 🎡 Kolo štěstí → **Nastavit výhry**. Napiš společné výhry a/nebo každému hráči jeho vlastní (jeden řádek = jedno políčko, nejvýš 12). Počet zatočení se řídí umístěním (1. místo 3×, 2. a 3. místo 2×, ostatní 1×), u každého ho jde změnit. Po konci hry klikni na **Spustit kolo štěstí**, hráči si zatočí na svých telefonech. Výsledky vidíš u jmen a tlačítkem **Kopírovat přehled výher** si je zkopíruješ (třeba pro proplacení).
+**Kolo štěstí:** v čekárně i na konci je karta 🎡 Kolo štěstí → **Nastavit výhry**. Napiš společné výhry a/nebo každému hráči jeho vlastní (jeden řádek = jedno políčko, nejvýš 12). Počet zatočení se řídí umístěním (1. místo 3×, 2. a 3. místo 2×, ostatní 1×), u každého ho jde změnit. Po konci hry klikni na **Spustit kolo štěstí**, hráči si zatočí na svých telefonech. Výsledky vidíš u jmen. Tlačítkem **Stáhnout výhry (Excel)** si je uložíš jako tabulku (jméno, umístění, body, výhra, čas a prázdný sloupec Vydáno), nebo je zkopíruješ tlačítkem **Kopírovat přehled výher**. Stáhni si je hned po hře: hra se po 48 hodinách nebo při restartu serveru smaže.
 
 ## Soubory
 
