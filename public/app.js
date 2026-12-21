@@ -184,7 +184,7 @@ function renderHome() {
       const r = await fetch('/api/check?code=' + code);
       if (!r.ok) return toast('Hra s tímto kódem neexistuje.');
       if (existing) return openGame(existing);
-      S.joinCode = code; S.joinName = (await r.json()).name; S.view = 'join'; render();
+      S.joinCode = code; const j = await r.json(); S.joinName = j.name; S.joinRoster = j.roster || []; S.view = 'join'; render();
     } catch { toast('Nepodařilo se spojit se serverem.'); }
   };
   $('#createBtn').onclick = () => { S.view = 'create'; render(); };
@@ -225,6 +225,8 @@ function renderCreate() {
     <div class="field"><label>Čas na odpověď</label>${seg('time', [10, 15, 20, 30, 45, 60, 90], f.time, v => v + ' s')}
       <p class="hint" style="margin-top:6px">Čas můžeš později změnit, i během hry.</p></div>
     <div class="field"><label class="switch"><input type="checkbox" id="bonus" checked> Bonus za rychlou odpověď (až +50 bodů)</label></div>
+    <div class="field"><label for="roster">Jména hráčů předem <span class="hint">(nepovinné, každé na nový řádek nebo oddělená čárkou)</span></label>
+      <textarea id="roster" rows="3" placeholder="Hráči si při připojení jen vyberou své jméno.">${esc(pref('roster') || '')}</textarea></div>
     <div class="field" id="shufField"><label class="switch"><input type="checkbox" id="shuffle"> Promíchat pořadí otázek</label></div>
     <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Vytvořit hru</button></div>
   </form>`;
@@ -241,7 +243,8 @@ function renderCreate() {
   root.onsubmit = async e => {
     e.preventDefault();
     try {
-      const r = await api('/api/create', { name: $('#gname').value, theme: f.theme, mode: f.mode, time: f.time, maxPerPlayer: f.max, adminName: $('#aname').value, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
+      pref('roster', $('#roster').value);
+      const r = await api('/api/create', { roster: splitNames($('#roster').value), name: $('#gname').value, theme: f.theme, mode: f.mode, time: f.time, maxPerPlayer: f.max, adminName: $('#aname').value, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
       const sess = { code: r.code, role: 'admin', token: r.admin, name: $('#gname').value };
       putSession(sess); openGame(sess);
     } catch (err) { toast(err.message); }
@@ -250,27 +253,41 @@ function renderCreate() {
 
 function renderJoin() {
   let avatar = +(pref('avatar') ?? Math.floor(Math.random() * AV.length)) || 0;
+  const roster = S.joinRoster || [];
+  let claim = null;
   app.innerHTML = `
   <form class="card sheet" id="jf" style="margin:10px auto" autocomplete="off">
     <h2>Připojit se ke hře</h2>
     <p class="hint" style="margin-bottom:14px">${esc(S.joinName || 'Hra')} · kód <b>${esc(S.joinCode)}</b></p>
-    <div class="field"><label for="pname">Jak se jmenuješ?</label><input id="pname" maxlength="24" placeholder="Tvoje jméno" value="${esc(pref('name') || '')}"></div>
+    ${roster.length ? `<div class="field"><label>Vyber své jméno</label><div class="chips names">${roster.map(r => `<button type="button" data-claim="${esc(r.id)}" aria-pressed="false">${esc(r.name)}</button>`).join('')}
+      <button type="button" data-claim="" aria-pressed="false">Jiné jméno…</button></div></div>` : ''}
+    <div class="field" id="nameField" ${roster.length ? 'hidden' : ''}><label for="pname">Jak se jmenuješ?</label><input id="pname" maxlength="24" placeholder="Tvoje jméno" value="${esc(roster.length ? '' : pref('name') || '')}"></div>
     <div class="field"><label>Vyber si zvířátko</label><div class="avatars">${AV.map((a, i) => `<button type="button" data-a="${i}" aria-pressed="${i === avatar}" aria-label="Zvířátko ${i + 1}">${a}</button>`).join('')}</div></div>
     <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Jdu hrát!</button></div>
   </form>`;
   app.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { avatar = +b.dataset.a; app.querySelectorAll('[data-a]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   $('#back').onclick = () => goHome();
-  if (!$('#pname').value) $('#pname').focus();
+  if (!roster.length && !$('#pname').value) $('#pname').focus();
+  app.querySelectorAll('[data-claim]').forEach(b => b.onclick = () => {
+    app.querySelectorAll('[data-claim]').forEach(x => x.setAttribute('aria-pressed', x === b));
+    claim = b.dataset.claim || null;
+    $('#nameField').hidden = !!claim;
+    if (!claim) $('#pname').focus();
+  });
   $('#jf').onsubmit = async e => {
     e.preventDefault();
-    const name = $('#pname').value.trim();
-    if (!name) return toast('Napiš své jméno.');
+    const picked = claim && roster.find(r => r.id === claim);
+    const name = picked ? picked.name : $('#pname').value.trim();
+    if (!name) return toast(roster.length ? 'Vyber své jméno.' : 'Napiš své jméno.');
     try {
-      const r = await api('/api/join', { code: S.joinCode, name, avatar });
+      const r = await api('/api/join', { code: S.joinCode, name, avatar, claim: picked ? claim : undefined });
       pref('name', name); pref('avatar', avatar);
       const sess = { code: S.joinCode, role: 'player', token: r.pid, name: S.joinName };
       putSession(sess); openGame(sess);
-    } catch (err) { toast(err.message); }
+    } catch (err) {
+      toast(err.message);
+      if (picked) { try { const j = await (await fetch('/api/check?code=' + S.joinCode)).json(); S.joinRoster = j.roster || []; renderJoin(); } catch {} }
+    }
   };
 }
 
@@ -373,7 +390,8 @@ function renderAdmin(st) {
         <button class="btn small" id="copyBtn" style="margin-top:10px">Kopírovat odkaz</button>
       </section>
       <div class="stack-gap">
-        <section class="card"><h3>Hráči (${st.players.length})</h3>${playersHtml(st, true)}</section>
+        <section class="card"><div class="row"><h3>Hráči (${st.players.length})</h3><span class="spacer"></span><button class="btn small" id="rosterBtn">Jména předem</button></div>${playersHtml(st, true)}
+          ${(st.roster || []).length ? `<p class="hint" style="margin-top:10px">Čekáme na (vyberou si své jméno při připojení):</p><div class="chips roster">${st.roster.map(r => `<span class="chip">👤 ${esc(r.name)} <button class="x" data-unroster="${esc(r.id)}" aria-label="Odebrat jméno ${esc(r.name)}">×</button></span>`).join('')}</div>` : ''}</section>
         <section class="card">
           <div class="row"><h3>${shared ? `Tvoje otázky (${st.questions.length}/${need})` : `Otázky (${st.questions.length})`}</h3><span class="spacer"></span><button class="btn small blue" id="addQ">Přidat otázku</button></div>
           ${shared ? `<p class="hint" style="margin-top:6px">Ve hře je zatím ${st.qTotal} ${otazek(st.qTotal || 5)}. Hráči vymýšlejí otázky (každý ${need}) a ty taky. Otázky ostatních neuvidíš, ať můžeš hrát s nimi. Ukážou se až při vyhodnocení a pak je můžeš opravit. Na svoje otázky nikdo neodpovídá.</p>` : ''}
@@ -387,6 +405,8 @@ function renderAdmin(st) {
     $('#addQ').onclick = () => openEditor(null);
     $('#startBtn').onclick = () => act('start');
     $('#setBtn').onclick = openSettings;
+    $('#rosterBtn').onclick = openRoster;
+    app.querySelectorAll('[data-unroster]').forEach(b => b.onclick = () => act('roster', { remove: b.dataset.unroster }));
     bindAdminLists(st);
     return;
   }
@@ -617,12 +637,14 @@ function wheelPlayer(st) {
     }, 4300);
   }
 }
+const avOf = p => p.avatar >= 0 ? AV[p.avatar] : '👤';
+const wheelPeople = st => [...st.players.filter(p => !p.isAdmin), ...(st.roster || []).map(r => ({ ...r, avatar: -1, waiting: true }))];
 function wheelAdminCard(st) {
   const w = st.wheel; if (!w) return '';
-  const ps = st.players.filter(p => !p.isAdmin);
+  const ps = wheelPeople(st);
   const end = st.phase === 'end';
   const rows = ps.map(p => { const x = w.players[p.id] || { items: [], spins: 1, results: [] };
-    return `<li><span class="av">${AV[p.avatar]}</span> <b>${esc(p.name)}</b> <span class="badge">${krat(x.spins)}</span>
+    return `<li><span class="av">${avOf(p)}</span> <b>${esc(p.name)}</b>${p.waiting ? ' <span class="hint">(zatím nepřipojen/a)</span>' : ''} <span class="badge">${krat(x.spins)}</span>
       <span class="hint">${x.items.length ? `${x.items.length} výher${x.own ? '' : ' (společné)'}` : '⚠️ prázdné kolo'}</span>
       ${x.results.length ? `<div class="qmeta">🎁 ${x.results.map(r => esc(r.item)).join(', ')}</div>` : ''}</li>`; }).join('');
   return `<section class="card"><div class="row"><h3>🎡 Kolo štěstí</h3><span class="spacer"></span>
@@ -655,14 +677,26 @@ function downloadWins(st) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast('Výhry staženy.');
 }
+function openRoster() {
+  openModal(`<h2>Jména hráčů předem</h2>
+    <p class="hint" style="margin:6px 0 14px">Napiš jména (každé na nový řádek nebo oddělená čárkou). Hráči si při připojení jen klepnou na své jméno. Výhry do kola štěstí jim můžeš napsat hned.</p>
+    <div class="field"><textarea id="rNames" rows="8" placeholder="Niki&#10;Tomáš&#10;Mirka">${esc(pref('roster') || '')}</textarea></div>
+    <div class="row end"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Přidat jména</button></div>`);
+  $('#mNo').onclick = closeModal;
+  $('#mSave').onclick = async () => {
+    const v = $('#rNames').value; pref('roster', v);
+    if (await act('roster', { add: splitNames(v) })) { closeModal(); toast('Jména přidána.'); }
+  };
+}
+const splitNames = v => v.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
 function openWheelSettings() {
-  const st = S.st, w = st.wheel, ps = st.players.filter(p => !p.isAdmin);
+  const st = S.st, w = st.wheel, ps = wheelPeople(st);
   const lines = a => esc((a || []).join('\n'));
   openModal(`<h2>Výhry v kole štěstí</h2>
     <p class="hint" style="margin:6px 0 14px">Jeden řádek = jedno políčko kola (nejvýš 12). Hráč, kterému nic nenapíšeš, dostane společné výhry.<br>
     <b>Šance:</b> na konec řádku můžeš připsat hvězdičku a číslo, např. <code>Poukaz 1000 Kč *5</code>. Ta výhra pak padne 5× častěji než výhra bez čísla, <code>*0</code> nepadne nikdy. Hráči číslo nevidí a políčka mají na kole pořád stejnou velikost.</p>
     <div class="field"><label for="wDef">Společné výhry (pro všechny ostatní)</label><textarea id="wDef" rows="4" placeholder="Poukaz 500 Kč&#10;Den volna navíc&#10;Masáž">${lines(w.def)}</textarea></div>
-    ${ps.map(p => { const x = w.players[p.id] || {}; return `<div class="field wp"><label for="wi_${esc(p.id)}">${AV[p.avatar]} ${esc(p.name)}</label>
+    ${ps.map(p => { const x = w.players[p.id] || {}; return `<div class="field wp"><label for="wi_${esc(p.id)}">${avOf(p)} ${esc(p.name)}</label>
       <textarea id="wi_${esc(p.id)}" data-wi="${esc(p.id)}" rows="3" placeholder="Stejné jako společné výhry">${x.own ? lines(x.items) : ''}</textarea>
       <div class="row" style="margin-top:6px"><span class="hint">Zatočení:</span>
       <select data-ws="${esc(p.id)}" aria-label="Počet zatočení pro ${esc(p.name)}"><option value="">podle umístění</option>${[0, 1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${x.custom && x.spins === n ? 'selected' : ''}>${n}×</option>`).join('')}</select></div></div>`; }).join('')}
@@ -829,7 +863,7 @@ function confetti() {
   if (kod) {
     const ex = sessions().find(s => s.code === kod && s.role === 'player');
     if (ex) return openGame(ex);
-    try { const r = await fetch('/api/check?code=' + kod); if (r.ok) { S.joinName = (await r.json()).name; S.view = 'join'; } else toast('Hra s tímto kódem neexistuje.'); } catch {}
+    try { const r = await fetch('/api/check?code=' + kod); if (r.ok) { const j = await r.json(); S.joinName = j.name; S.joinRoster = j.roster || []; S.view = 'join'; } else toast('Hra s tímto kódem neexistuje.'); } catch {}
   }
   render();
 })();

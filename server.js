@@ -98,6 +98,19 @@ function parseItem(s) {
 }
 function wheelOf(g) { return g.wheel || (g.wheel = { open: false, def: [], items: {}, spins: {}, results: {} }); }
 const wheelPlayers = g => Object.values(g.players).filter(p => !p.isAdmin);
+// jména připravená adminem předem (hráč si své jméno při připojení vybere)
+const rosterList = g => Object.values(g.roster || {});
+function setRoster(g, names) {
+  g.roster ||= {};
+  const taken = new Set(Object.values(g.players).map(p => p.name.toLowerCase()));
+  for (const r of rosterList(g)) taken.add(r.name.toLowerCase());
+  for (const n of names.map(x => str(x, 24)).filter(Boolean)) {
+    if (taken.has(n.toLowerCase()) || rosterList(g).length >= 60) continue;
+    const id = rid(12);
+    g.roster[id] = { id, name: n, at: Date.now() };
+    taken.add(n.toLowerCase());
+  }
+}
 // výchozí počet zatočení podle umístění: 1. místo 3×, 2.–3. místo 2×, ostatní 1×
 function defaultSpins(g) {
   const sc = scores(g), ps = wheelPlayers(g), out = {};
@@ -166,7 +179,7 @@ function view(g, role, pid) {
   if ((g.theme || 'deti') === 'firma') {
     const w = wheelOf(g);
     if (role === 'admin') {
-      out.wheel = { open: w.open, def: w.def, players: Object.fromEntries(wheelPlayers(g).map(p => [p.id, wheelFor(g, p.id)])) };
+      out.wheel = { open: w.open, def: w.def, players: Object.fromEntries([...wheelPlayers(g), ...rosterList(g)].map(p => [p.id, wheelFor(g, p.id)])) };
     } else if (pid && g.players[pid] && !g.players[pid].isAdmin) {
       const me = wheelFor(g, pid);
       out.wheel = { open: w.open && g.phase === 'end', left: me.left, spins: me.spins, results: me.results, items: w.open && g.phase === 'end' ? me.items.map(x => parseItem(x).t) : [] };
@@ -177,6 +190,7 @@ function view(g, role, pid) {
     out.qTotal = g.questions.length;
     out.order = g.order;
     out.adminPid = g.adminPid || null;
+    out.roster = rosterList(g).sort((a, b) => a.at - b.at).map(r => ({ id: r.id, name: r.name }));
   } else if (g.mode === 'shared') {
     out.myQuestions = g.questions.filter(x => x.authorId === pid).map(x => pubQuestion(x, true));
   }
@@ -330,6 +344,12 @@ function act(g, who, body) {
       if (g.wheel) { g.wheel.open = false; g.wheel.results = {}; }
       break;
     }
+    case 'roster': {
+      needAdmin();
+      if (Array.isArray(body.add)) setRoster(g, body.add.slice(0, 60));
+      if (body.remove && g.roster) { delete g.roster[body.remove]; if (g.wheel) { delete g.wheel.items[body.remove]; delete g.wheel.spins[body.remove]; } }
+      break;
+    }
     case 'kick': {
       needAdmin();
       if (body.pid === g.adminPid) throw new Error('Sebe odebrat nemůžeš.');
@@ -350,7 +370,7 @@ function act(g, who, body) {
       const w = wheelOf(g);
       const clean = Array.isArray(body.items) ? body.items.map(x => str(x, 60)).filter(Boolean).slice(0, WHEEL_MAX_ITEMS) : null;
       if (body.pid === '_def') { if (clean) w.def = clean; break; }
-      if (!g.players[body.pid]) throw new Error('Tenhle hráč už ve hře není.');
+      if (!g.players[body.pid] && !(g.roster || {})[body.pid]) throw new Error('Tenhle hráč už ve hře není.');
       if (clean) { if (clean.length) w.items[body.pid] = clean; else delete w.items[body.pid]; }
       if ('spins' in body) { if (body.spins == null) delete w.spins[body.pid]; else w.spins[body.pid] = clampInt(body.spins, 0, 10, 1); }
       break;
@@ -476,7 +496,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/info') return json(res, 200, { lan: lanUrls(), port: PORT });
     if (p === '/api/check') {
       const g = games[url.searchParams.get('code')];
-      return g ? json(res, 200, { ok: true, name: g.name, phase: g.phase }) : json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
+      return g ? json(res, 200, { ok: true, name: g.name, phase: g.phase, roster: rosterList(g).sort((a, b) => a.at - b.at).map(r => ({ id: r.id, name: r.name })) }) : json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
     }
     if (p === '/api/create' && req.method === 'POST') {
       const b = await readBody(req, 10000);
@@ -492,6 +512,7 @@ const server = http.createServer(async (req, res) => {
         g.adminPid = apid;
         g.players[apid] = { id: apid, name: str(b.adminName, 24) || 'Admin', avatar: clampInt(b.adminAvatar, 0, AVATARS - 1, Math.floor(Math.random() * AVATARS)), joinedAt: Date.now(), isAdmin: true };
       }
+      if (Array.isArray(b.roster)) setRoster(g, b.roster.slice(0, 60));
       save();
       return json(res, 200, { code, admin: g.adminToken });
     }
@@ -500,6 +521,14 @@ const server = http.createServer(async (req, res) => {
       const g = games[str(b.code, 8)];
       if (!g) return json(res, 404, { error: 'Hra s tímto kódem neexistuje.' });
       if (b.pid && g.players[b.pid]) return json(res, 200, { pid: b.pid });
+      if (b.claim) {
+        const r = (g.roster || {})[str(b.claim, 20)];
+        if (!r) return json(res, 400, { error: 'Tohle jméno už si někdo vybral.' });
+        delete g.roster[r.id];
+        g.players[r.id] = { id: r.id, name: r.name, avatar: clampInt(b.avatar, 0, AVATARS - 1, 0), joinedAt: Date.now() };
+        broadcast(g);
+        return json(res, 200, { pid: r.id });
+      }
       const name = str(b.name, 24);
       if (!name) return json(res, 400, { error: 'Napiš své jméno.' });
       if (Object.keys(g.players).length >= 60) return json(res, 400, { error: 'Hra je plná.' });
