@@ -659,7 +659,8 @@ function openWheelSettings() {
   const st = S.st, w = st.wheel, ps = st.players.filter(p => !p.isAdmin);
   const lines = a => esc((a || []).join('\n'));
   openModal(`<h2>Výhry v kole štěstí</h2>
-    <p class="hint" style="margin:6px 0 14px">Jeden řádek = jedno políčko kola (nejvýš 12). Hráč, kterému nic nenapíšeš, dostane společné výhry.</p>
+    <p class="hint" style="margin:6px 0 14px">Jeden řádek = jedno políčko kola (nejvýš 12). Hráč, kterému nic nenapíšeš, dostane společné výhry.<br>
+    <b>Šance:</b> na konec řádku můžeš připsat hvězdičku a číslo, např. <code>Poukaz 1000 Kč *5</code>. Ta výhra pak padne 5× častěji než výhra bez čísla, <code>*0</code> nepadne nikdy. Hráči číslo nevidí a políčka mají na kole pořád stejnou velikost.</p>
     <div class="field"><label for="wDef">Společné výhry (pro všechny ostatní)</label><textarea id="wDef" rows="4" placeholder="Poukaz 500 Kč&#10;Den volna navíc&#10;Masáž">${lines(w.def)}</textarea></div>
     ${ps.map(p => { const x = w.players[p.id] || {}; return `<div class="field wp"><label for="wi_${esc(p.id)}">${AV[p.avatar]} ${esc(p.name)}</label>
       <textarea id="wi_${esc(p.id)}" data-wi="${esc(p.id)}" rows="3" placeholder="Stejné jako společné výhry">${x.own ? lines(x.items) : ''}</textarea>

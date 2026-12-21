@@ -91,6 +91,11 @@ function scores(g) {
 }
 // ---------- kolo štěstí (firemní kvíz) ----------
 const WHEEL_MAX_ITEMS = 12;
+// výhra může mít na konci váhu, např. „Poukaz 500 Kč *3“ = 3× větší šance; hráči ji nevidí
+function parseItem(s) {
+  const m = /^(.*?)\s*\*\s*(\d{1,3})\s*$/.exec(s);
+  return m && m[1] ? { t: m[1], w: Math.min(100, Number(m[2])) } : { t: s, w: 1 };
+}
 function wheelOf(g) { return g.wheel || (g.wheel = { open: false, def: [], items: {}, spins: {}, results: {} }); }
 const wheelPlayers = g => Object.values(g.players).filter(p => !p.isAdmin);
 // výchozí počet zatočení podle umístění: 1. místo 3×, 2.–3. místo 2×, ostatní 1×
@@ -164,7 +169,7 @@ function view(g, role, pid) {
       out.wheel = { open: w.open, def: w.def, players: Object.fromEntries(wheelPlayers(g).map(p => [p.id, wheelFor(g, p.id)])) };
     } else if (pid && g.players[pid] && !g.players[pid].isAdmin) {
       const me = wheelFor(g, pid);
-      out.wheel = { open: w.open && g.phase === 'end', left: me.left, spins: me.spins, results: me.results, items: w.open && g.phase === 'end' ? me.items : [] };
+      out.wheel = { open: w.open && g.phase === 'end', left: me.left, spins: me.spins, results: me.results, items: w.open && g.phase === 'end' ? me.items.map(x => parseItem(x).t) : [] };
     }
   }
   if (role === 'admin') {
@@ -364,8 +369,11 @@ function act(g, who, body) {
       const me = wheelFor(g, pid);
       if (!me.items.length) throw new Error('Do tvého kola zatím nikdo nic nenapsal.');
       if (me.left <= 0) throw new Error('Už jsi zatočil/a všechno.');
-      const i = crypto.randomInt(me.items.length);
-      (w.results[pid] ||= []).push({ i, item: me.items[i], at: Date.now() });
+      const parsed = me.items.map(parseItem), total = parsed.reduce((a, x) => a + x.w, 0);
+      if (total <= 0) throw new Error('Všechny výhry v kole mají šanci 0.');
+      let r = crypto.randomInt(total), i = 0;
+      while (r >= parsed[i].w) { r -= parsed[i].w; i++; }
+      (w.results[pid] ||= []).push({ i, item: parsed[i].t, at: Date.now() });
       break;
     }
     case 'answer': {
