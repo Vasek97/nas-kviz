@@ -226,3 +226,14 @@ textarea{resize:vertical;min-height:84px}
 .readybox.ok{border-color:var(--ok)}
 .revlist{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:8px}
 .revlist li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+
+/* kolo štěstí */
+.wheel{max-width:360px;margin:12px auto}
+.wheel svg{width:100%;height:auto;display:block;overflow:visible}
+.wrot{transition:transform 4s cubic-bezier(.15,.85,.2,1);transform-origin:0 0}
+.wins{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px}
+.wins li{background:var(--card);border:3px solid var(--line);border-radius:12px;padding:8px 12px;font-weight:700}
+.wins li.hid{visibility:hidden}
+.wlist{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+.wlist li{border-bottom:2px dashed rgba(0,0,0,.12);padding-bottom:6px}
+.wp select{font:inherit;padding:6px 10px;border-radius:10px;border:3px solid var(--line);background:#fff}

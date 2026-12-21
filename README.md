@@ -38,6 +38,12 @@ Port si aplikace vezme z proměnné `PORT` sama. (Na bezplatném tarifu se serve
 
 Tlačítko **Hlavní stránka** je vždy nahoře. Z hlavní stránky se jde do rozehrané hry vrátit přes **Rozehrané hry → Pokračovat**.
 
+## Firemní kvíz
+
+Při vytváření hry zvol **Pro koho je kvíz? → Firemní kvíz**. Hra funguje stejně (otázky od admina i společný kvíz), jen nabízí firemní typy otázek: **Z mého pracoviště**, **Moje nej…** (s pracovními nápady), **Znáš naši firmu?** a vlastní otázku.
+
+**Kolo štěstí:** v čekárně i na konci je karta 🎡 Kolo štěstí → **Nastavit výhry**. Napiš společné výhry a/nebo každému hráči jeho vlastní (jeden řádek = jedno políčko, nejvýš 12). Počet zatočení se řídí umístěním (1. místo 3×, 2. a 3. místo 2×, ostatní 1×), u každého ho jde změnit. Po konci hry klikni na **Spustit kolo štěstí**, hráči si zatočí na svých telefonech. Výsledky vidíš u jmen a tlačítkem **Kopírovat přehled výher** si je zkopíruješ (třeba pro proplacení).
+
 ## Soubory
 
 - `server.js` – herní server (čisté Node.js, bez knihoven)

@@ -16,7 +16,7 @@ const GAME_TTL = 48 * 3600 * 1000;
 
 fs.mkdirSync(PHOTOS, { recursive: true });
 
-const TYPES = ['oblibene', 'pravda', 'radsi', 'kdo', 'hadej', 'vlastni'];
+const TYPES = ['pracoviste', 'firma', 'oblibene', 'pravda', 'radsi', 'kdo', 'hadej', 'vlastni'];
 const AVATARS = 24;
 
 /** @type {Record<string, any>} */
@@ -89,6 +89,26 @@ function scores(g) {
   }
   return s;
 }
+// ---------- kolo štěstí (firemní kvíz) ----------
+const WHEEL_MAX_ITEMS = 12;
+function wheelOf(g) { return g.wheel || (g.wheel = { open: false, def: [], items: {}, spins: {}, results: {} }); }
+const wheelPlayers = g => Object.values(g.players).filter(p => !p.isAdmin);
+// výchozí počet zatočení podle umístění: 1. místo 3×, 2.–3. místo 2×, ostatní 1×
+function defaultSpins(g) {
+  const sc = scores(g), ps = wheelPlayers(g), out = {};
+  for (const p of ps) {
+    const rank = ps.filter(x => (sc[x.id] || 0) > (sc[p.id] || 0)).length + 1;
+    out[p.id] = rank === 1 && (sc[p.id] || 0) > 0 ? 3 : rank <= 3 && (sc[p.id] || 0) > 0 ? 2 : 1;
+  }
+  return out;
+}
+function wheelFor(g, pid) {
+  const w = wheelOf(g);
+  const items = (w.items[pid] && w.items[pid].length ? w.items[pid] : w.def) || [];
+  const spins = pid in w.spins ? w.spins[pid] : (defaultSpins(g)[pid] || 1);
+  const results = w.results[pid] || [];
+  return { items, spins, results, left: Math.max(0, spins - results.length), own: !!(w.items[pid] && w.items[pid].length), custom: pid in w.spins };
+}
 const currentQ = g => (g.idx >= 0 ? g.questions.find(q => q.id === g.order[g.idx]) : null);
 const eligible = (g, q) => Object.keys(g.players).filter(pid => pid !== q.authorId);
 // ve společné hře admin taky hraje: cizí otázky vidí až po jejich vyhodnocení
@@ -112,7 +132,7 @@ function view(g, role, pid) {
     qCount: g.questions.filter(q => q.authorId === p.id).length,
   }));
   const out = {
-    serverNow: Date.now(), code: g.code, name: g.name, mode: g.mode, settings: g.settings, phase: g.phase,
+    serverNow: Date.now(), code: g.code, name: g.name, mode: g.mode, theme: g.theme || 'deti', settings: g.settings, phase: g.phase,
     idx: g.idx, total: g.order.length, players, role, me: pid || null,
   };
   const q = currentQ(g);
@@ -136,6 +156,15 @@ function view(g, role, pid) {
       out.mine = q.authorId === pid;
       out.myAnswer = ans[pid] ? ans[pid].choice : null;
       if (reveal) out.myPoints = pointsFor(g, q, ans[pid], pid);
+    }
+  }
+  if ((g.theme || 'deti') === 'firma') {
+    const w = wheelOf(g);
+    if (role === 'admin') {
+      out.wheel = { open: w.open, def: w.def, players: Object.fromEntries(wheelPlayers(g).map(p => [p.id, wheelFor(g, p.id)])) };
+    } else if (pid && g.players[pid] && !g.players[pid].isAdmin) {
+      const me = wheelFor(g, pid);
+      out.wheel = { open: w.open && g.phase === 'end', left: me.left, spins: me.spins, results: me.results, items: w.open && g.phase === 'end' ? me.items : [] };
     }
   }
   if (role === 'admin') {
@@ -293,6 +322,7 @@ function act(g, who, body) {
       needAdmin();
       clearTimeout(timers[g.code]);
       g.phase = 'lobby'; g.idx = -1; g.order = []; g.answers = {}; g.accepted = {}; g.deadline = null;
+      if (g.wheel) { g.wheel.open = false; g.wheel.results = {}; }
       break;
     }
     case 'kick': {
@@ -308,6 +338,34 @@ function act(g, who, body) {
       if (!q || !adminSees(g, q) || g.phase === 'lobby') throw new Error('Tuhle odpověď teď uznat nejde.');
       const acc = (g.accepted ||= {})[q.id] ||= {};
       if (body.on) acc[str(body.pid, 20)] = true; else delete acc[str(body.pid, 20)];
+      break;
+    }
+    case 'wheelSet': {
+      needAdmin();
+      const w = wheelOf(g);
+      const clean = Array.isArray(body.items) ? body.items.map(x => str(x, 60)).filter(Boolean).slice(0, WHEEL_MAX_ITEMS) : null;
+      if (body.pid === '_def') { if (clean) w.def = clean; break; }
+      if (!g.players[body.pid]) throw new Error('Tenhle hráč už ve hře není.');
+      if (clean) { if (clean.length) w.items[body.pid] = clean; else delete w.items[body.pid]; }
+      if ('spins' in body) { if (body.spins == null) delete w.spins[body.pid]; else w.spins[body.pid] = clampInt(body.spins, 0, 10, 1); }
+      break;
+    }
+    case 'wheelOpen': {
+      needAdmin();
+      if (g.theme !== 'firma') throw new Error('Kolo štěstí je jen ve firemním kvízu.');
+      if (body.on && g.phase !== 'end') throw new Error('Kolo štěstí jde spustit až po konci hry.');
+      wheelOf(g).open = !!body.on;
+      break;
+    }
+    case 'spin': {
+      if (isAdmin) throw new Error('Kolem točí hráči.');
+      const w = wheelOf(g);
+      if (g.theme !== 'firma' || !w.open || g.phase !== 'end') throw new Error('Kolo štěstí ještě není spuštěné.');
+      const me = wheelFor(g, pid);
+      if (!me.items.length) throw new Error('Do tvého kola zatím nikdo nic nenapsal.');
+      if (me.left <= 0) throw new Error('Už jsi zatočil/a všechno.');
+      const i = crypto.randomInt(me.items.length);
+      (w.results[pid] ||= []).push({ i, item: me.items[i], at: Date.now() });
       break;
     }
     case 'answer': {
@@ -417,7 +475,7 @@ const server = http.createServer(async (req, res) => {
       const code = newCode();
       const g = games[code] = {
         code, adminToken: rid(18), createdAt: Date.now(), touched: Date.now(),
-        name: str(b.name, 60) || 'Náš Kvíz', mode: b.mode === 'shared' ? 'shared' : 'admin',
+        name: str(b.name, 60) || (b.theme === 'firma' ? 'Firemní kvíz' : 'Náš Kvíz'), mode: b.mode === 'shared' ? 'shared' : 'admin', theme: b.theme === 'firma' ? 'firma' : 'deti',
         settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 5), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
         phase: 'lobby', players: {}, questions: [], order: [], idx: -1, answers: {}, deadline: null,
       };
