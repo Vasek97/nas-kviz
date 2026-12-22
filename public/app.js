@@ -650,7 +650,7 @@ function wheelAdminCard(st) {
   return `<section class="card"><div class="row"><h3>🎡 Kolo štěstí</h3><span class="spacer"></span>
     <button class="btn small" id="wheelSet">Nastavit výhry</button>
     ${end ? `<button class="btn small ${w.open ? '' : 'primary'}" id="wheelOpen">${w.open ? 'Zastavit kolo' : 'Spustit kolo štěstí'}</button>` : ''}</div>
-    <p class="hint" style="margin-top:6px">${end ? (w.open ? 'Hráči teď točí na svých telefonech.' : 'Až kolo spustíš, každý hráč si na telefonu zatočí.') : 'Na konci hry si každý zatočí. Výhry můžeš napsat každému zvlášť. Počet zatočení se řídí umístěním: 1. místo 3×, 2. a 3. místo 2×, ostatní 1×. Můžeš ho změnit.'}</p>
+    <p class="hint" style="margin-top:6px">${end ? (w.open ? 'Hráči teď točí na svých telefonech.' : 'Až kolo spustíš, každý hráč si na telefonu zatočí.') : `Na konci hry si každý zatočí ${w.base === 'rank' ? 'podle umístění (1. místo 3×, 2. a 3. místo 2×, ostatní 1×)' : (w.base || 1) + '×'}. Výhry i počet zatočení nastavíš v „Nastavit výhry“.`}</p>
     ${ps.length ? `<ul class="wlist">${rows}</ul>` : '<p class="empty">Zatím žádní hráči.</p>'}
     ${end && ps.some(p => (w.players[p.id] || {}).results?.length) ? `<div class="row" style="margin-top:10px"><button class="btn small primary" id="wheelCsv">Stáhnout výhry (Excel)</button><button class="btn small" id="wheelCopy">Kopírovat přehled výher</button></div>
       <p class="hint" style="margin-top:6px">Výhry si stáhni hned po hře. Hra se po 48 hodinách (nebo při restartu serveru) smaže.</p>` : ''}</section>`;
@@ -695,17 +695,21 @@ function openWheelSettings() {
   openModal(`<h2>Výhry v kole štěstí</h2>
     <p class="hint" style="margin:6px 0 14px">Jeden řádek = jedno políčko kola (nejvýš 12). Hráč, kterému nic nenapíšeš, dostane společné výhry.<br>
     <b>Šance:</b> na konec řádku můžeš připsat hvězdičku a číslo, např. <code>Poukaz 1000 Kč *5</code>. Ta výhra pak padne 5× častěji než výhra bez čísla, <code>*0</code> nepadne nikdy. Hráči číslo nevidí a políčka mají na kole pořád stejnou velikost.</p>
+    <div class="field"><label>Kolikrát točí každý hráč?</label>${seg('base', ['1', '2', '3', '5', 'rank'], String(w.base ?? 1), v => v === 'rank' ? 'podle umístění' : v + '×')}
+      <p class="hint" style="margin-top:6px">„Podle umístění“ = 1. místo 3×, 2. a 3. místo 2×, ostatní 1×. U jednotlivých hráčů to můžeš níž změnit.</p></div>
     <div class="field"><label for="wDef">Společné výhry (pro všechny ostatní)</label><textarea id="wDef" rows="4" placeholder="Poukaz 500 Kč&#10;Den volna navíc&#10;Masáž">${lines(w.def)}</textarea></div>
     ${ps.map(p => { const x = w.players[p.id] || {}; return `<div class="field wp"><label for="wi_${esc(p.id)}">${avOf(p)} ${esc(p.name)}</label>
       <textarea id="wi_${esc(p.id)}" data-wi="${esc(p.id)}" rows="3" placeholder="Stejné jako společné výhry">${x.own ? lines(x.items) : ''}</textarea>
       <div class="row" style="margin-top:6px"><span class="hint">Zatočení:</span>
-      <select data-ws="${esc(p.id)}" aria-label="Počet zatočení pro ${esc(p.name)}"><option value="">podle umístění</option>${[0, 1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${x.custom && x.spins === n ? 'selected' : ''}>${n}×</option>`).join('')}</select></div></div>`; }).join('')}
+      <select data-ws="${esc(p.id)}" aria-label="Počet zatočení pro ${esc(p.name)}"><option value="">jako ostatní</option>${[0, 1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${x.custom && x.spins === n ? 'selected' : ''}>${n}×</option>`).join('')}</select></div></div>`; }).join('')}
     ${ps.length ? '' : '<p class="empty">Hráči se zatím nepřipojili. Až budou ve hře, můžeš napsat výhry každému zvlášť.</p>'}
     <div class="row end"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Uložit</button></div>`);
+  let base = w.base ?? 1;
+  bindSeg(modal.firstElementChild, 'base', v => base = v === 'rank' ? 'rank' : +v);
   $('#mNo').onclick = closeModal;
   $('#mSave').onclick = async () => {
     const split = v => v.split('\n').map(x => x.trim()).filter(Boolean);
-    let ok = await act('wheelSet', { pid: '_def', items: split($('#wDef').value) });
+    let ok = await act('wheelSet', { pid: '_def', items: split($('#wDef').value), base });
     for (const t of modal.querySelectorAll('[data-wi]')) {
       const pid = t.dataset.wi, sel = modal.querySelector(`[data-ws="${CSS.escape(pid)}"]`);
       ok = (await act('wheelSet', { pid, items: split(t.value), spins: sel.value === '' ? null : +sel.value })) && ok;

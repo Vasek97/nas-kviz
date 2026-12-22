@@ -111,8 +111,10 @@ function setRoster(g, names) {
     taken.add(n.toLowerCase());
   }
 }
-// výchozí počet zatočení podle umístění: 1. místo 3×, 2.–3. místo 2×, ostatní 1×
+// výchozí počet zatočení: číslo pro všechny (standardně 1×), nebo 'rank' = podle umístění (1. místo 3×, 2.–3. místo 2×, ostatní 1×)
 function defaultSpins(g) {
+  const base = wheelOf(g).base ?? 1;
+  if (base !== 'rank') return new Proxy({}, { get: () => base });
   const sc = scores(g), ps = wheelPlayers(g), out = {};
   for (const p of ps) {
     const rank = ps.filter(x => (sc[x.id] || 0) > (sc[p.id] || 0)).length + 1;
@@ -179,7 +181,7 @@ function view(g, role, pid) {
   if ((g.theme || 'deti') === 'firma') {
     const w = wheelOf(g);
     if (role === 'admin') {
-      out.wheel = { open: w.open, def: w.def, players: Object.fromEntries([...wheelPlayers(g), ...rosterList(g)].map(p => [p.id, wheelFor(g, p.id)])) };
+      out.wheel = { open: w.open, def: w.def, base: w.base ?? 1, players: Object.fromEntries([...wheelPlayers(g), ...rosterList(g)].map(p => [p.id, wheelFor(g, p.id)])) };
     } else if (pid && g.players[pid] && !g.players[pid].isAdmin) {
       const me = wheelFor(g, pid);
       out.wheel = { open: w.open && g.phase === 'end', left: me.left, spins: me.spins, results: me.results, items: w.open && g.phase === 'end' ? me.items.map(x => parseItem(x).t) : [] };
@@ -369,7 +371,11 @@ function act(g, who, body) {
       needAdmin();
       const w = wheelOf(g);
       const clean = Array.isArray(body.items) ? body.items.map(x => str(x, 60)).filter(Boolean).slice(0, WHEEL_MAX_ITEMS) : null;
-      if (body.pid === '_def') { if (clean) w.def = clean; break; }
+      if (body.pid === '_def') {
+        if (clean) w.def = clean;
+        if ('base' in body) w.base = body.base === 'rank' ? 'rank' : clampInt(body.base, 1, 10, 1);
+        break;
+      }
       if (!g.players[body.pid] && !(g.roster || {})[body.pid]) throw new Error('Tenhle hráč už ve hře není.');
       if (clean) { if (clean.length) w.items[body.pid] = clean; else delete w.items[body.pid]; }
       if ('spins' in body) { if (body.spins == null) delete w.spins[body.pid]; else w.spins[body.pid] = clampInt(body.spins, 0, 10, 1); }
