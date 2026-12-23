@@ -227,6 +227,8 @@ function renderCreate() {
     <div class="field"><label class="switch"><input type="checkbox" id="bonus" checked> Bonus za rychlou odpověď (až +50 bodů)</label></div>
     <div class="field"><label for="roster">Jména hráčů předem <span class="hint">(nepovinné, každé na nový řádek nebo oddělená čárkou)</span></label>
       <textarea id="roster" rows="3" placeholder="Hráči si při připojení jen vyberou své jméno.">${esc(pref('roster') || '')}</textarea></div>
+    <div class="field"><label class="switch"><input type="checkbox" id="wheelOn"> 🎡 Na konci kolo štěstí s odměnami</label>
+      <p class="hint" style="margin-top:4px">Odměny (a jejich šance) napíšeš v čekárně, pro všechny nebo každému zvlášť.</p></div>
     <div class="field" id="shufField"><label class="switch"><input type="checkbox" id="shuffle"> Promíchat pořadí otázek</label></div>
     <div class="row end"><button type="button" class="btn ghost" id="back">Zpět</button><button class="btn primary big" type="submit">Vytvořit hru</button></div>
   </form>`;
@@ -234,6 +236,7 @@ function renderCreate() {
   bindSeg(root, 'mode', v => { f.mode = v; $('#maxField').hidden = v !== 'shared'; $('#anameField').hidden = v !== 'shared'; $('#shufField').hidden = v === 'shared'; });
   bindSeg(root, 'theme', v => {
     f.theme = v;
+    $('#wheelOn').checked = v === 'firma';
     const n = $('#gname'), def = { deti: 'Náš Kvíz', firma: 'Firemní kvíz' };
     if (!n.value.trim() || Object.values(def).includes(n.value.trim())) n.value = def[v];
   });
@@ -244,7 +247,7 @@ function renderCreate() {
     e.preventDefault();
     try {
       pref('roster', $('#roster').value);
-      const r = await api('/api/create', { roster: splitNames($('#roster').value), name: $('#gname').value, theme: f.theme, mode: f.mode, time: f.time, maxPerPlayer: f.max, adminName: $('#aname').value, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
+      const r = await api('/api/create', { wheel: $('#wheelOn').checked, roster: splitNames($('#roster').value), name: $('#gname').value, theme: f.theme, mode: f.mode, time: f.time, maxPerPlayer: f.max, adminName: $('#aname').value, speedBonus: $('#bonus').checked, shuffle: $('#shuffle').checked });
       const sess = { code: r.code, role: 'admin', token: r.admin, name: $('#gname').value };
       putSession(sess); openGame(sess);
     } catch (err) { toast(err.message); }
@@ -614,7 +617,7 @@ function wheelPlayer(st) {
     ${wheelSvg(items, S.wheel.rot, false)}
     <div class="row" style="justify-content:center"><button class="btn primary big" id="spinBtn" ${w.left && w.items.length && !fresh ? '' : 'disabled'}>Zatočit!</button></div>
     ${w.results.length ? `<h3 style="margin-top:16px">Vyhrál/a jsi</h3><ul class="wins">${w.results.map((r, k) => `<li class="${fresh && k === w.results.length - 1 ? 'hid' : ''}">🎁 ${esc(r.item)}</li>`).join('')}</ul>
-      <p class="hint" style="margin-top:6px">Výhru ti proplatí firma. Přehled má administrátor.</p>` : ''}`;
+      <p class="hint" style="margin-top:6px">${st.theme === 'firma' ? 'Výhru ti proplatí firma.' : 'Odměnu ti předá administrátor.'} Přehled má administrátor.</p>` : ''}`;
   box.style.marginTop = ''; box.style.marginBottom = '20px';
   app.prepend(box);
   $('#spinBtn').onclick = e => { e.target.disabled = true; act('spin').then(ok => { if (!ok) e.target.disabled = false; }); };
@@ -689,32 +692,55 @@ function openRoster() {
   };
 }
 const splitNames = v => v.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+const CHANCES = [[1, 'běžná šance'], [2, '2× větší'], [3, '3× větší'], [5, '5× větší'], [10, '10× větší'], [0, 'nikdy nepadne']];
+function parsePrize(x) { const m = /^(.*?)\s*\*\s*(\d{1,3})\s*$/.exec(x || ''); return m && m[1] ? { t: m[1], w: +m[2] } : { t: x || '', w: 1 }; }
+function prizeRows(key, items) {
+  const list = (items || []).map(parsePrize);
+  while (list.length < 4) list.push({ t: '', w: 1 });
+  return list.map((it, i) => prizeRow(key, i, it)).join('');
+}
+function prizeRow(key, i, it) {
+  const ch = CHANCES.some(([v]) => v === it.w) ? CHANCES : [...CHANCES, [it.w, it.w + '× větší']];
+  return `<div class="prize" data-row="${esc(key)}"><span class="pn">${i + 1}.</span>
+    <input maxlength="55" value="${esc(it.t)}" placeholder="${key === '_def' ? ['Poukaz 500 Kč', 'Den volna navíc', 'Kino pro dva', 'Čokoláda'][i] || 'Další odměna' : 'Odměna'}" aria-label="Odměna ${i + 1}">
+    <select aria-label="Šance odměny ${i + 1}">${ch.map(([v, l]) => `<option value="${v}" ${v === it.w ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
+}
 function openWheelSettings() {
   const st = S.st, w = st.wheel, ps = wheelPeople(st);
-  const lines = a => esc((a || []).join('\n'));
-  openModal(`<h2>Výhry v kole štěstí</h2>
-    <p class="hint" style="margin:6px 0 14px">Jeden řádek = jedno políčko kola (nejvýš 12). Hráč, kterému nic nenapíšeš, dostane společné výhry.<br>
-    <b>Šance:</b> na konec řádku můžeš připsat hvězdičku a číslo, např. <code>Poukaz 1000 Kč *5</code>. Ta výhra pak padne 5× častěji než výhra bez čísla, <code>*0</code> nepadne nikdy. Hráči číslo nevidí a políčka mají na kole pořád stejnou velikost.</p>
+  const block = (key, title, items, extra) => `<div class="pbox" data-box="${esc(key)}"><div class="row"><b>${title}</b><span class="spacer"></span>${extra || ''}</div>
+    <div class="prizes">${prizeRows(key, items)}</div>
+    <button type="button" class="btn small ghost" data-more="${esc(key)}">+ další políčko</button></div>`;
+  openModal(`<h2>🎡 Odměny v kole štěstí</h2>
+    <p class="hint" style="margin:6px 0 14px">Každý vyplněný rámeček = jedno políčko kola (nejvýš 12). Prázdné rámečky se nepočítají. Hráč, kterému nevyplníš žádnou vlastní odměnu, dostane odměny pro všechny. Šanci hráči nevidí, políčka mají na kole stejnou velikost.</p>
     <div class="field"><label>Kolikrát točí každý hráč?</label>${seg('base', ['1', '2', '3', '5', 'rank'], String(w.base ?? 1), v => v === 'rank' ? 'podle umístění' : v + '×')}
-      <p class="hint" style="margin-top:6px">„Podle umístění“ = 1. místo 3×, 2. a 3. místo 2×, ostatní 1×. U jednotlivých hráčů to můžeš níž změnit.</p></div>
-    <div class="field"><label for="wDef">Společné výhry (pro všechny ostatní)</label><textarea id="wDef" rows="4" placeholder="Poukaz 500 Kč&#10;Den volna navíc&#10;Masáž">${lines(w.def)}</textarea></div>
-    ${ps.map(p => { const x = w.players[p.id] || {}; return `<div class="field wp"><label for="wi_${esc(p.id)}">${avOf(p)} ${esc(p.name)}</label>
-      <textarea id="wi_${esc(p.id)}" data-wi="${esc(p.id)}" rows="3" placeholder="Stejné jako společné výhry">${x.own ? lines(x.items) : ''}</textarea>
-      <div class="row" style="margin-top:6px"><span class="hint">Zatočení:</span>
-      <select data-ws="${esc(p.id)}" aria-label="Počet zatočení pro ${esc(p.name)}"><option value="">jako ostatní</option>${[0, 1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${x.custom && x.spins === n ? 'selected' : ''}>${n}×</option>`).join('')}</select></div></div>`; }).join('')}
-    ${ps.length ? '' : '<p class="empty">Hráči se zatím nepřipojili. Až budou ve hře, můžeš napsat výhry každému zvlášť.</p>'}
-    <div class="row end"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Uložit</button></div>`);
+      <p class="hint" style="margin-top:6px">„Podle umístění“ = 1. místo 3×, 2. a 3. místo 2×, ostatní 1×.</p></div>
+    ${block('_def', 'Odměny pro všechny', w.def)}
+    ${ps.length ? '<h3 style="margin:18px 0 6px">Odměny jen pro jednotlivé hráče <span class="hint">(nepovinné)</span></h3>' : ''}
+    ${ps.map(p => { const x = w.players[p.id] || {}; return block(p.id, `${avOf(p)} ${esc(p.name)}`, x.own ? x.items : [],
+      `<span class="hint">zatočení</span> <select data-ws="${esc(p.id)}" aria-label="Počet zatočení pro ${esc(p.name)}"><option value="">jako ostatní</option>${[0, 1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${x.custom && x.spins === n ? 'selected' : ''}>${n}×</option>`).join('')}</select>`); }).join('')}
+    ${ps.length ? '' : '<p class="empty">Hráči zatím nejsou ve hře. Přidej jména předem (tlačítko Jména předem) nebo počkej, až se připojí, a pak jim můžeš napsat vlastní odměny.</p>'}
+    <div class="row end" style="margin-top:14px"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Uložit</button></div>`);
   let base = w.base ?? 1;
-  bindSeg(modal.firstElementChild, 'base', v => base = v === 'rank' ? 'rank' : +v);
+  const root = modal.firstElementChild;
+  bindSeg(root, 'base', v => base = v === 'rank' ? 'rank' : +v);
+  root.querySelectorAll('[data-more]').forEach(b => b.onclick = () => {
+    const box = b.previousElementSibling, n = box.children.length;
+    if (n >= 12) return toast('Kolo má nejvýš 12 políček.');
+    box.insertAdjacentHTML('beforeend', prizeRow(b.dataset.more, n, { t: '', w: 1 }));
+    box.lastElementChild.querySelector('input').focus();
+  });
+  const collect = key => [...root.querySelectorAll(`.pbox[data-box="${CSS.escape(key)}"] .prize`)].map(r => {
+    const t = r.querySelector('input').value.replace(/\*/g, '').trim(), wv = +r.querySelector('select').value;
+    return t ? (wv === 1 ? t : `${t} *${wv}`) : null;
+  }).filter(Boolean);
   $('#mNo').onclick = closeModal;
   $('#mSave').onclick = async () => {
-    const split = v => v.split('\n').map(x => x.trim()).filter(Boolean);
-    let ok = await act('wheelSet', { pid: '_def', items: split($('#wDef').value), base });
-    for (const t of modal.querySelectorAll('[data-wi]')) {
-      const pid = t.dataset.wi, sel = modal.querySelector(`[data-ws="${CSS.escape(pid)}"]`);
-      ok = (await act('wheelSet', { pid, items: split(t.value), spins: sel.value === '' ? null : +sel.value })) && ok;
+    let ok = await act('wheelSet', { pid: '_def', items: collect('_def'), base });
+    for (const p of ps) {
+      const sel = root.querySelector(`[data-ws="${CSS.escape(p.id)}"]`);
+      ok = (await act('wheelSet', { pid: p.id, items: collect(p.id), spins: sel.value === '' ? null : +sel.value })) && ok;
     }
-    if (ok) { closeModal(); toast('Výhry uloženy.'); }
+    if (ok) { closeModal(); toast('Odměny uloženy.'); }
   };
 }
 
@@ -744,6 +770,7 @@ function openSettings() {
     ${st.mode === 'shared' ? `<div class="field"><label>Otázek na jednoho hráče</label>${seg('max', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], s.maxPerPlayer)}</div>` : ''}
     <div class="field"><label class="switch"><input type="checkbox" id="sBonus" ${s.speedBonus ? 'checked' : ''}> Bonus za rychlou odpověď</label></div>
     ${st.mode === 'admin' ? `<div class="field"><label class="switch"><input type="checkbox" id="sShuf" ${s.shuffle ? 'checked' : ''}> Promíchat pořadí otázek při startu</label></div>` : ''}
+    <div class="field"><label class="switch"><input type="checkbox" id="sWheel" ${(s.wheel ?? st.theme === 'firma') ? 'checked' : ''}> 🎡 Kolo štěstí s odměnami na konci</label></div>
     <div class="row end"><button class="btn" id="mNo">Zrušit</button><button class="btn primary" id="mSave">Uložit</button></div>`);
   const root = modal.firstElementChild;
   bindSeg(root, 'time', v => s.time = +v);
@@ -752,6 +779,7 @@ function openSettings() {
   $('#mSave').onclick = async () => {
     s.speedBonus = $('#sBonus').checked;
     if ($('#sShuf')) s.shuffle = $('#sShuf').checked;
+    s.wheel = $('#sWheel').checked;
     if (await act('settings', { name: $('#sName').value, settings: s })) { closeModal(); toast('Uloženo.'); }
   };
 }

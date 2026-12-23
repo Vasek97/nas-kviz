@@ -96,6 +96,7 @@ function parseItem(s) {
   const m = /^(.*?)\s*\*\s*(\d{1,3})\s*$/.exec(s);
   return m && m[1] ? { t: m[1], w: Math.min(100, Number(m[2])) } : { t: s, w: 1 };
 }
+const hasWheel = g => g.settings.wheel ?? (g.theme === 'firma');
 function wheelOf(g) { return g.wheel || (g.wheel = { open: false, def: [], items: {}, spins: {}, results: {} }); }
 const wheelPlayers = g => Object.values(g.players).filter(p => !p.isAdmin);
 // jména připravená adminem předem (hráč si své jméno při připojení vybere)
@@ -178,7 +179,7 @@ function view(g, role, pid) {
       if (reveal) out.myPoints = pointsFor(g, q, ans[pid], pid);
     }
   }
-  if ((g.theme || 'deti') === 'firma') {
+  if (hasWheel(g)) {
     const w = wheelOf(g);
     if (role === 'admin') {
       out.wheel = { open: w.open, def: w.def, base: w.base ?? 1, players: Object.fromEntries([...wheelPlayers(g), ...rosterList(g)].map(p => [p.id, wheelFor(g, p.id)])) };
@@ -313,6 +314,7 @@ function act(g, who, body) {
       if ('speedBonus' in s) g.settings.speedBonus = !!s.speedBonus;
       if ('shuffle' in s) g.settings.shuffle = !!s.shuffle;
       if ('autoNext' in s) g.settings.autoNext = !!s.autoNext;
+      if ('wheel' in s) g.settings.wheel = !!s.wheel;
       break;
     }
     case 'start': {
@@ -383,7 +385,7 @@ function act(g, who, body) {
     }
     case 'wheelOpen': {
       needAdmin();
-      if (g.theme !== 'firma') throw new Error('Kolo štěstí je jen ve firemním kvízu.');
+      if (!hasWheel(g)) throw new Error('Kolo štěstí je v nastavení hry vypnuté.');
       if (body.on && g.phase !== 'end') throw new Error('Kolo štěstí jde spustit až po konci hry.');
       wheelOf(g).open = !!body.on;
       break;
@@ -391,7 +393,7 @@ function act(g, who, body) {
     case 'spin': {
       if (isAdmin) throw new Error('Kolem točí hráči.');
       const w = wheelOf(g);
-      if (g.theme !== 'firma' || !w.open || g.phase !== 'end') throw new Error('Kolo štěstí ještě není spuštěné.');
+      if (!hasWheel(g) || !w.open || g.phase !== 'end') throw new Error('Kolo štěstí ještě není spuštěné.');
       const me = wheelFor(g, pid);
       if (!me.items.length) throw new Error('Do tvého kola zatím nikdo nic nenapsal.');
       if (me.left <= 0) throw new Error('Už jsi zatočil/a všechno.');
@@ -510,7 +512,7 @@ const server = http.createServer(async (req, res) => {
       const g = games[code] = {
         code, adminToken: rid(18), createdAt: Date.now(), touched: Date.now(),
         name: str(b.name, 60) || (b.theme === 'firma' ? 'Firemní kvíz' : 'Náš Kvíz'), mode: b.mode === 'shared' ? 'shared' : 'admin', theme: b.theme === 'firma' ? 'firma' : 'deti',
-        settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 5), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false },
+        settings: { time: clampInt(b.time, 5, 300, 20), maxPerPlayer: clampInt(b.maxPerPlayer, 1, 10, 5), speedBonus: b.speedBonus !== false, shuffle: !!b.shuffle, autoNext: false, wheel: 'wheel' in b ? !!b.wheel : b.theme === 'firma' },
         phase: 'lobby', players: {}, questions: [], order: [], idx: -1, answers: {}, deadline: null,
       };
       if (g.mode === 'shared') {

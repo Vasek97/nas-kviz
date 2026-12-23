@@ -244,3 +244,11 @@ textarea{resize:vertical;min-height:84px}
 .chips.roster{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .chips.roster .chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:12px;border:2px dashed var(--line);opacity:.8;font-weight:700}
 .chips.roster .x{border:0;background:none;font-size:18px;cursor:pointer;padding:0 2px}
+
+.pbox{border:3px solid var(--line);border-radius:16px;padding:12px;margin-top:12px;background:#fffdf5}
+.prizes{display:grid;gap:8px;margin:10px 0 8px}
+.prize{display:grid;grid-template-columns:24px 1fr auto;gap:8px;align-items:center}
+.prize .pn{font-weight:800;opacity:.6}
+.prize input{min-width:0}
+.prize select,.pbox select{font:inherit;padding:8px 10px;border-radius:10px;border:3px solid var(--line);background:#fff}
+@media (max-width:520px){.prize{grid-template-columns:20px 1fr}.prize select{grid-column:2}}
